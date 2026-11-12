@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "core/errors.h"
+#include "core/stepper_axis.h"
 
 namespace ijpd {
 
@@ -23,6 +24,19 @@ public:
     virtual ~IStepperHal() = default;
     virtual Err begin() = 0;
     virtual Err feed(const FeedRequest& req, uint32_t* moved_um) = 0;
+    // Bounded commissioning-only output. Mock implementations remain safe by
+    // default and do not claim to generate electrical pulses.
+    virtual Err diagnostic_pulses(StepperAxis, uint32_t, uint32_t, bool) {
+        return Err::UNSUPPORTED;
+    }
+    virtual bool supports_diagnostic_pulses() const { return false; }
+    // Bounded print-correlated motor movement. Mock implementations remain safe
+    // by default and do not claim to generate electrical pulses.
+    virtual Err move_for_print(StepperAxis, uint32_t, uint32_t, bool,
+                               const volatile bool*) {
+        return Err::UNSUPPORTED;
+    }
+    virtual bool supports_print_motion() const { return false; }
     virtual Err stop() = 0;  // 幂等
     virtual bool healthy() const = 0;
 };

@@ -41,6 +41,7 @@ struct DeviceInfo {
 
     // capabilities（与 CommandRouter::Capabilities 保持一致）
     bool cap_paper_feed;
+    bool cap_stepper_hardware_test = false;
     bool cap_cutter;
     bool cap_mock_print;
     PrinterServices services{};

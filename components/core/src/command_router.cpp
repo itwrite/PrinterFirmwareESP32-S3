@@ -551,6 +551,72 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
         return emit_success(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
                             env.cmd, env.cmd_len, hooks_.start_provisioning, hooks_.user);
     }
+    if (cmd_is(spec, "configure_wifi")) {
+        ConfigureWifiParams params{};
+        const char* ssid = nullptr;
+        size_t ssid_length = 0;
+        const char* password = nullptr;
+        size_t password_length = 0;
+        if (parser_.as_string(parser_.find(env.data, "ssid"), &ssid,
+                              &ssid_length) != Err::OK ||
+            parser_.as_string(parser_.find(env.data, "password"), &password,
+                              &password_length) != Err::OK ||
+            ssid_length == 0 || ssid_length > 32 || password_length > 64 ||
+            (password_length != 0 && password_length < 8)) {
+            set_msg_raw("invalid Wi-Fi credentials");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::INVALID_ARGUMENT, err_msg_);
+        }
+        std::memcpy(params.ssid, ssid, ssid_length);
+        params.ssid[ssid_length] = '\0';
+        std::memcpy(params.password, password, password_length);
+        params.password[password_length] = '\0';
+        if (hooks_.configure_wifi == nullptr) {
+            set_msg_raw("handler not installed");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::INTERNAL_ERROR, err_msg_);
+        }
+        return emit_success_typed(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                                  env.cmd, env.cmd_len, hooks_.configure_wifi, params,
+                                  hooks_.user);
+    }
+    if (cmd_is(spec, "stepper_hw_test")) {
+        StepperTestParams p{};
+        const char* axis = nullptr;
+        size_t axis_length = 0;
+        int64_t value = 0;
+        if (parser_.as_string(parser_.find(env.data, "axis"), &axis,
+                              &axis_length) != Err::OK ||
+            parser_.as_i64(parser_.find(env.data, "pulses"), &value) != Err::OK ||
+            value < 1 || value > kMaxStepperTestPulses) {
+            return internal_fail(env, resp, resp_cap, resp_len);
+        }
+        p.pulses = static_cast<uint32_t>(value);
+        if (parser_.as_bool(parser_.find(env.data, "direction_high"),
+                            &p.direction_high) != Err::OK) {
+            return internal_fail(env, resp, resp_cap, resp_len);
+        }
+        if (axis_length == 1 && axis[0] == 'x') {
+            p.axis = StepperAxis::XCarriage;
+        } else if (axis_length == 1 && axis[0] == 'y') {
+            p.axis = StepperAxis::YPaperFeed;
+        } else {
+            return internal_fail(env, resp, resp_cap, resp_len);
+        }
+        if (!caps_.stepper_hw_test_supported) {
+            set_msg_raw("hardware stepper test is not enabled on this image");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::UNSUPPORTED, err_msg_);
+        }
+        if (hooks_.stepper_hw_test == nullptr) {
+            set_msg_raw("handler not installed");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::INTERNAL_ERROR, err_msg_);
+        }
+        return emit_success_typed(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                                  env.cmd, env.cmd_len, hooks_.stepper_hw_test, p,
+                                  hooks_.user);
+    }
     if (cmd_is(spec, "cut_paper")) {
         if (!caps_.cutter_supported) {
             set_msg_raw("cutter is not available on this device");

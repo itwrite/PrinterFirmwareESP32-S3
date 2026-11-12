@@ -114,6 +114,21 @@ constexpr ParamSpec kFeedPaperParams[] = {
           true, 1, 254000, "um"),
 };
 
+constexpr const char* const kStepperAxisOpts[] = {"x", "y"};
+constexpr ParamSpec kStepperHardwareTestParams[] = {
+    p_enum("axis", "测试轴", "x=字车/X轴；y=走纸/Y轴", true,
+           kStepperAxisOpts, 2, nullptr),
+    p_int("pulses", "测试脉冲数", "受限的低速测试脉冲数", true,
+          1, kMaxStepperTestPulses, "steps"),
+    p_bool("direction_high", "方向电平", "DIR 输出电平（X轴高电平向右）", true, false),
+};
+
+constexpr ParamSpec kConfigureWifiParams[] = {
+    p_str("ssid", "Wi-Fi 名称", "目标 Wi-Fi SSID", true, 1, 32, false),
+    p_str("password", "Wi-Fi 密码", "目标 Wi-Fi 密码；空字符串表示开放网络",
+          true, 0, 64, false),
+};
+
 // ---- 命令表（顺序即 device_info 输出顺序） ----
 constexpr CommandSpec kCommands[] = {
     {"get_device_info", "获取设备信息",
@@ -131,6 +146,14 @@ constexpr CommandSpec kCommands[] = {
     {"feed_paper", "走纸",
      "走纸指定距离", kFeedPaperParams,
      static_cast<uint8_t>(sizeof(kFeedPaperParams) / sizeof(kFeedPaperParams[0]))},
+    {"stepper_hw_test", "步进硬件测试",
+     "仅输出一次最多1600个、500 Hz固定STEP脉冲；用于逻辑分析仪验脚", kStepperHardwareTestParams,
+     static_cast<uint8_t>(sizeof(kStepperHardwareTestParams) /
+                           sizeof(kStepperHardwareTestParams[0]))},
+    {"configure_wifi", "配置 Wi-Fi",
+     "保存 Wi-Fi 凭据并重启后连接；密码不写入响应或日志", kConfigureWifiParams,
+     static_cast<uint8_t>(sizeof(kConfigureWifiParams) /
+                          sizeof(kConfigureWifiParams[0]))},
     {"cut_paper", "切纸",
      "执行切纸（切纸硬件未接入前不支持）", nullptr, 0},
 };

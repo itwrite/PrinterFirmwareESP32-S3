@@ -69,6 +69,17 @@ Err WifiManager::start() noexcept {
     }
     if (err != ESP_OK) return Err::INTERNAL_ERROR;
 
+#if defined(IJPD_WIFI_BOOTSTRAP_ENABLED)
+    if (!ProvisioningPortal::credentials_match(IJPD_WIFI_BOOTSTRAP_SSID,
+                                               IJPD_WIFI_BOOTSTRAP_PASSWORD)) {
+        const Err saved = ProvisioningPortal::save_credentials(
+            IJPD_WIFI_BOOTSTRAP_SSID, IJPD_WIFI_BOOTSTRAP_PASSWORD);
+        if (saved != Err::OK) return saved;
+        IJPD_LOGI(kTag, "Wi-Fi bootstrap credentials stored for SSID=%s",
+                  IJPD_WIFI_BOOTSTRAP_SSID);
+    }
+#endif
+
     // 网络栈（TCP 服务器依赖）
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -98,7 +109,12 @@ Err WifiManager::start() noexcept {
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &WifiManager::event_handler, this, nullptr));
 
-    // ---- 配网逻辑：有凭据则直连，无则开 SoftAP 配网门户 ----
+    // ---- Provisioning selection: optional forced portal, saved STA, or portal ----
+#if defined(IJPD_FORCE_WIFI_PORTAL)
+    if (ProvisioningPortal::has_saved_credentials()) {
+        IJPD_LOGI(kTag, "forced provisioning portal requested; skipping saved STA credentials");
+    }
+#else
     if (ProvisioningPortal::has_saved_credentials()) {
         IJPD_LOGI(kTag, "has saved credentials, trying STA...");
         if (ProvisioningPortal::try_connect_saved()) {
@@ -111,6 +127,7 @@ Err WifiManager::start() noexcept {
         esp_wifi_disconnect();
         esp_wifi_stop();
     }
+#endif
 
     // 无凭据或连接失败 → 开配网门户
     portal_active_ = true;  // 禁止 STA 重试（防止断开 SoftAP）
@@ -131,6 +148,11 @@ Err WifiManager::request_provisioning() noexcept {
     if (portal_active_ || provisioning_requested_) return Err::OK;
     provisioning_requested_ = true;
     return Err::OK;
+}
+
+Err WifiManager::configure_credentials(const char* ssid,
+                                      const char* password) noexcept {
+    return ProvisioningPortal::save_credentials(ssid, password);
 }
 
 void WifiManager::process_pending_requests() noexcept {

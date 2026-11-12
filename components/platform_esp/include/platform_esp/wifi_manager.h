@@ -21,6 +21,7 @@ class WifiManager {
 public:
     Err start() noexcept;  // 有凭据→STA；无→SoftAP 配网门户
     Err request_provisioning() noexcept;  // 延迟到当前控制响应发送后切换
+    Err configure_credentials(const char* ssid, const char* password) noexcept;
     void process_pending_requests() noexcept;
     bool connected() const noexcept { return connected_; }
     // SoftAP 配网门户是否在运行（手机直连打印机热点即此模式）

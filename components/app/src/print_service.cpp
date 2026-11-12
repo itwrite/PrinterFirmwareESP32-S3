@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 
 #include "core/crc32.h"
 #include "core/lz4_block.h"
@@ -19,11 +20,18 @@
 #include "platform_esp/display_service.h"
 #include "platform_esp/log_adapter.h"
 #include "platform_esp/task_layout.h"
+#include "printer_hal/tmc2209_stepper_hal.h"
 
 namespace ijpd {
 namespace {
 constexpr const char* kTag = "print";
 constexpr size_t kEventQueueDepth = 16;
+constexpr uint32_t kMockStepsPerMm = Tmc2209StepperHal::kStepsPerMm;
+// Productive X scan speed comes from stepper_motion_config.h. The return
+// speed is exposed separately for a future explicit empty-traverse operation.
+constexpr uint32_t kPrintScanFrequencyHz =
+    Tmc2209StepperHal::kPrintScanFrequencyHz;
+constexpr uint32_t kMockPrintheadRows = 180;
 
 // 事件队列项
 struct EventItem {
@@ -150,6 +158,45 @@ Err PrintService::os_print_row(void* user, const uint8_t* row, size_t len,
     }
     const Err print_result = self->printhead_hal_->submitRaster(row, len, meta);
     return print_result;
+}
+
+Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
+                                         uint32_t rows_in_block) noexcept {
+    if (profile_ == nullptr || profile_->pixel_format != PixelFormat::CMYK1 ||
+        !profile_->print_channels_sequentially || profile_->print_width_um == 0 ||
+        raster_rows_per_channel_ == 0 || stepper_hal_ == nullptr ||
+        !stepper_hal_->supports_print_motion()) {
+        return Err::OK;
+    }
+    if (first_row.plane_index >= profile_->channel_count ||
+        first_row.plane_index >= 4) {
+        return Err::OK;
+    }
+    if (rows_in_block == 0 || rows_in_block > kMockPrintheadRows ||
+        first_row.row_index >= raster_rows_per_channel_ ||
+        rows_in_block > raster_rows_per_channel_ - first_row.row_index) {
+        return Err::INVALID_ARGUMENT;
+    }
+    // Scan X on all sequential CMYK passes. Alternate direction by band;
+    // the Y axis remains stationary.
+    const uint32_t x_steps = static_cast<uint32_t>(
+        (static_cast<uint64_t>(profile_->print_width_um) *
+         kMockStepsPerMm + 500u) / 1000u);
+    const uint32_t band_index = first_row.row_index / kMockPrintheadRows;
+    const bool direction_high = (band_index & 1u) == 0;
+    const int64_t scan_started_us = esp_timer_get_time();
+    const Err result = stepper_hal_->move_for_print(
+        StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz,
+        direction_high, &buf_cancel_);
+    const int64_t scan_elapsed_ms =
+        (esp_timer_get_time() - scan_started_us) / 1000;
+    IJPD_LOGI(kTag, "CMYK X scan plane=%u band=%u steps=%u max_hz=%u elapsed_ms=%lld result=%s",
+              static_cast<unsigned>(first_row.plane_index),
+              static_cast<unsigned>(first_row.row_index / kMockPrintheadRows),
+              static_cast<unsigned>(x_steps),
+              static_cast<unsigned>(kPrintScanFrequencyHz),
+              static_cast<long long>(scan_elapsed_ms), err_name(result));
+    return result;
 }
 
 // ---------------------------------------------------------------- 事件
@@ -444,6 +491,35 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         self->buf_rows_stored_ = 0;
         self->buf_rows_printed_ = 0;
         self->buf_total_rows_ = p.total_rows;
+        self->buf_job_timeout_ms_ = cfg::JOB_TOTAL_TIMEOUT_MS;
+        const bool print_x_scans = self->profile_ != nullptr &&
+            self->profile_->pixel_format == PixelFormat::CMYK1 &&
+            self->profile_->print_channels_sequentially &&
+            self->profile_->channel_count != 0 &&
+            self->profile_->channel_count <= 4 &&
+            self->profile_->channel_order[0] == RasterChannel::Cyan &&
+            self->stepper_hal_ != nullptr &&
+            self->stepper_hal_->supports_print_motion();
+        if (print_x_scans) {
+            const uint32_t rows_per_plane = p.total_rows / d_planes;
+            const uint32_t scan_count =
+                (rows_per_plane + kMockPrintheadRows - 1u) / kMockPrintheadRows;
+            const uint64_t x_steps =
+                (static_cast<uint64_t>(self->profile_->print_width_um) *
+                     kMockStepsPerMm + 500u) / 1000u;
+            const uint64_t scan_ms =
+                (x_steps * 1000u + kPrintScanFrequencyHz - 1u) /
+                    kPrintScanFrequencyHz + 1000u;
+            const uint64_t total_scan_count =
+                static_cast<uint64_t>(scan_count) * self->profile_->channel_count;
+            const uint64_t job_timeout = cfg::JOB_TOTAL_TIMEOUT_MS +
+                                         scan_ms * total_scan_count;
+            self->buf_job_timeout_ms_ = job_timeout > UINT32_MAX
+                ? UINT32_MAX : static_cast<uint32_t>(job_timeout);
+            IJPD_LOGI(kTag, "CMYK X scans=%u timeout=%ums",
+                      static_cast<unsigned>(total_scan_count),
+                      static_cast<unsigned>(self->buf_job_timeout_ms_));
+        }
         self->buf_recv_bytes_ = 0;
         self->buf_pkts_ = 0;
         self->buf_started_ms_ = task_layout::now_ms();
@@ -735,6 +811,32 @@ Err PrintService::hook_cancel_print(void* user, const CancelPrintParams& p,
 Err PrintService::hook_print_status(void* user, JsonWriter& w) noexcept {
     auto* self = static_cast<PrintService*>(user);
     const auto s = self->pipeline_.snapshot();
+    if (self->buffered_) {
+        const uint32_t rows_printed = self->buf_rows_printed_;
+        const uint64_t row_bytes = self->buf_total_rows_ == 0
+            ? 0 : self->buf_cfg_.total_bytes_uncompressed / self->buf_total_rows_;
+        const uint64_t bytes_printed = static_cast<uint64_t>(rows_printed) * row_bytes;
+        const char* status = self->buf_cancel_ ? "cancelling"
+            : (self->buf_printing_ ? "printing"
+                                   : (self->buf_receiving_ ? "receiving" : "completed"));
+        if (!w.begin_object() || !w.kv_cstr("job_id", self->job_id_) ||
+            !w.kv_cstr("status", status) || !w.kv_i64("generation", 0) ||
+            !w.key("stats") || !w.begin_object() ||
+            !w.kv_i64("packets_received", self->buf_pkts_) ||
+            !w.kv_i64("packets_decoded", self->buf_pkts_) ||
+            !w.kv_i64("bytes_decoded", self->buf_recv_bytes_) ||
+            !w.kv_i64("bytes_printed", static_cast<int64_t>(bytes_printed)) ||
+            !w.kv_i64("rows_stored", self->buf_rows_stored_) ||
+            !w.kv_i64("rows_printed", rows_printed) ||
+            !w.kv_i64("rows_total", self->buf_total_rows_) ||
+            !w.kv_i64("queue_watermark", 0) ||
+            !w.kv_i64("queue_watermark_max", 0) ||
+            !w.kv_i64("throughput_bps", 0) ||
+            !w.end_object() || !w.end_object()) {
+            return Err::INTERNAL_ERROR;
+        }
+        return Err::OK;
+    }
     if (self->raw_active_) {
         if (!w.begin_object() || !w.kv_cstr("job_id", self->job_id_) ||
             !w.kv_cstr("status", "printing") || !w.kv_i64("generation", 0) ||
@@ -781,7 +883,8 @@ Err PrintService::hook_feed_paper(void* user, const FeedPaperParams& p,
         return Err::JOB_ALREADY_RUNNING;
     }
     uint32_t moved = 0;
-    const Err e = self->stepper_hal_->feed(FeedRequest{p.distance_um, 50000}, &moved);
+    const Err e = self->stepper_hal_->feed(
+        FeedRequest{p.distance_um, IJPD_Y_FEED_SPEED_MM_S * 1000u}, &moved);
     if (e != Err::OK) return e;
     if (!w.begin_object() || !w.kv_i64("moved_um", moved)) return Err::INTERNAL_ERROR;
     return w.end_object() ? Err::OK : Err::INTERNAL_ERROR;
@@ -888,45 +991,87 @@ void PrintService::buffered_print_step_() noexcept {
             }
             return;  // 等行(打印任务 2ms 后重试)
         }
+        if (raster_dispatch_planes_ && raster_rows_per_channel_ == 0) {
+            finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::INVALID_ARGUMENT);
+            return;
+        }
         const uint32_t bpr = static_cast<uint32_t>(
             buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
-        // 行数据在常驻页缓存:直接从 DisplayService 取
-        const uint8_t* row = DisplayService::instance().peek_row(buf_rows_printed_);
-        if (row == nullptr) return;
-        fp_state_ = crc32_update(fp_state_, row, bpr);
-        fp_bytes_ += bpr;
-        // Render in print order: the four logical color planes appear as
-        // successive passes, and the final K pass completes the color image.
-        if (!raster_interleaved_) {
-            DisplayService::instance().feed_row(buf_rows_printed_, row, bpr);
-        }
-        RasterMeta m{buf_rows_printed_, 0};
+        const uint32_t start_row = buf_rows_printed_;
+        RasterMeta first_meta{start_row, 0};
         if (raster_dispatch_planes_) {
-            if (raster_rows_per_channel_ == 0) {
-                finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::INVALID_ARGUMENT);
-                return;
-            }
-            m.plane_index = static_cast<uint8_t>(buf_rows_printed_ / raster_rows_per_channel_);
-            m.row_index = buf_rows_printed_ % raster_rows_per_channel_;
+            first_meta.plane_index =
+                static_cast<uint8_t>(start_row / raster_rows_per_channel_);
+            first_meta.row_index = start_row % raster_rows_per_channel_;
         }
-        const Err e = printhead_hal_->submitRaster(row, bpr, m);
+
+        uint32_t rows_in_band = 1;
+        const bool cmyk_print_motion = profile_ != nullptr &&
+            profile_->pixel_format == PixelFormat::CMYK1 &&
+            profile_->print_channels_sequentially && raster_dispatch_planes_ &&
+            stepper_hal_ != nullptr &&
+            stepper_hal_->supports_print_motion();
+        if (cmyk_print_motion) {
+            const uint32_t rows_left_in_plane =
+                raster_rows_per_channel_ - first_meta.row_index;
+            rows_in_band = kMockPrintheadRows < rows_left_in_plane
+                ? kMockPrintheadRows : rows_left_in_plane;
+        }
+        // Do not start a printhead band until all of its raster rows have
+        // arrived. This preserves transfer/print overlap while modelling the
+        // real 180-row head block.
+        if (buf_rows_stored_ - start_row < rows_in_band) return;
+
+        Err e = Err::OK;
+        uint32_t printed_in_band = 0;
+        for (; printed_in_band < rows_in_band; ++printed_in_band) {
+            if (buf_cancel_) break;
+            const uint32_t row_index = start_row + printed_in_band;
+            const uint8_t* row = DisplayService::instance().peek_row(row_index);
+            if (row == nullptr) break;
+            RasterMeta meta{row_index, 0};
+            if (raster_dispatch_planes_) {
+                meta.plane_index = static_cast<uint8_t>(row_index / raster_rows_per_channel_);
+                meta.row_index = row_index % raster_rows_per_channel_;
+            }
+            e = printhead_hal_->submitRaster(row, bpr, meta);
+            if (e != Err::OK) break;
+            fp_state_ = crc32_update(fp_state_, row, bpr);
+            fp_bytes_ += bpr;
+        }
         if (e != Err::OK) {
             finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
             return;
         }
-        buf_rows_printed_++;
-        // 打印进度事件:每 256 行(约 1.3s @200rps)广播一次
-        if ((buf_rows_printed_ & 0xFF) == 0) {
-            PrintPipeline::Event ev{};
-            ev.kind = PrintPipeline::Event::Kind::Progress;
-            ev.state = JobState::Draining;
-            ev.stats.packets_received = buf_pkts_;
-            ev.stats.packets_decoded = buf_pkts_;
-            ev.stats.bytes_decoded = buf_recv_bytes_;
-            ev.stats.bytes_printed = buf_rows_printed_ *
-                (buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
-            enqueue_event_(ev);
+
+        if (buf_cancel_) return;
+        if (printed_in_band != rows_in_band) return;
+        if (cmyk_print_motion) {
+            e = move_print_scan_block_(first_meta, rows_in_band);
+            if (buf_cancel_ || e == Err::JOB_CANCELLED) return;
+            if (e != Err::OK) {
+                finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
+                return;
+            }
         }
+
+        // Update the preview only as the corresponding printhead band completes.
+        for (uint32_t i = 0; i < rows_in_band; ++i) {
+            const uint32_t row_index = start_row + i;
+            const uint8_t* row = DisplayService::instance().peek_row(row_index);
+            if (row != nullptr) DisplayService::instance().feed_row(row_index, row, bpr);
+        }
+        buf_rows_printed_ = start_row + rows_in_band;
+
+        PrintPipeline::Event ev{};
+        ev.kind = PrintPipeline::Event::Kind::Progress;
+        ev.state = JobState::Draining;
+        ev.stats.packets_received = buf_pkts_;
+        ev.stats.packets_decoded = buf_pkts_;
+        ev.stats.bytes_decoded = buf_recv_bytes_;
+        ev.stats.bytes_printed = buf_rows_printed_ *
+            (buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
+        enqueue_event_(ev);
         if (buf_rows_printed_ >= buf_total_rows_ && !buf_receiving_) {
             finish_buffered_(PrintPipeline::Event::Kind::Completed, Err::OK);
             return;
@@ -972,9 +1117,7 @@ bool PrintService::data_accept(void* user, int fd, const char* peer) noexcept {
     self->close_req_ = false; // 新连接：撤销遗留的关闭请求
     // 边传边打:数据连接一建立即开打印相(喷头按行消费,行到位就打,
     // 传输与打印重叠;喷头速度(200行/s)远慢于网络,传输先完)
-    if (self->buffered_) {
-        self->buf_printing_ = true;
-    }
+    self->buf_printing_ = self->buffered_;
     IJPD_LOGI(kTag, "data conn taken from %s", peer);
     return true;
 }
@@ -1067,7 +1210,7 @@ void PrintService::check_timeouts_(uint64_t now) noexcept {
             token_used_ = true;
             return;
         }
-        if (now - started >= cfg::JOB_TOTAL_TIMEOUT_MS) {
+        if (now - started >= buf_job_timeout_ms_) {
             IJPD_LOGW(kTag, "buffered total timeout");
             finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::JOB_TIMEOUT);
             token_used_ = true;

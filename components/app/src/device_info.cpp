@@ -17,6 +17,8 @@ bool name_eq(const CommandSpec& c, const char* name) noexcept {
 bool command_supported(const DeviceInfo& di, const CommandSpec& c) noexcept {
     if (name_eq(c, "start_print")) return di.psram_available;
     if (name_eq(c, "feed_paper")) return di.cap_paper_feed;
+    if (name_eq(c, "stepper_hw_test")) return di.cap_stepper_hardware_test;
+    if (name_eq(c, "configure_wifi")) return di.services.wifi;
     if (name_eq(c, "cut_paper")) return di.cap_cutter;
     return true;  // get_device_info / cancel_print / get_print_status 恒可用
 }

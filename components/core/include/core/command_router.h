@@ -32,6 +32,7 @@
 #include "core/print_profile.h"
 #include "core/protocol_types.h"
 #include "core/raster_channels.h"
+#include "core/stepper_axis.h"
 
 namespace ijpd {
 
@@ -81,6 +82,18 @@ struct FeedPaperParams {
     uint32_t distance_um;
 };
 
+struct ConfigureWifiParams {
+    char ssid[33] = {};
+    char password[65] = {};
+};
+
+struct StepperTestParams {
+    StepperAxis axis = StepperAxis::XCarriage;
+    uint32_t pulses = 0;
+    uint32_t frequency_hz = 0;
+    bool direction_high = false;
+};
+
 // 运行时能力（平台注入；门控 UNSUPPORTED 与 device_info 的 supported 同源）
     struct Capabilities {
         bool print_supported;  // PSRAM 可用等
@@ -88,6 +101,7 @@ struct FeedPaperParams {
         bool cutter_supported;
         bool mqtt_supported = false;
         bool ble_data_supported = false;
+        bool stepper_hw_test_supported = false;
     };
 
 class CommandRouter {
@@ -102,6 +116,8 @@ public:
         Err (*cancel_print)(void* user, const CancelPrintParams& p, JsonWriter& w) = nullptr;
         Err (*get_print_status)(void* user, JsonWriter& w) = nullptr;
         Err (*feed_paper)(void* user, const FeedPaperParams& p, JsonWriter& w) = nullptr;
+        Err (*stepper_hw_test)(void* user, const StepperTestParams& p, JsonWriter& w) = nullptr;
+        Err (*configure_wifi)(void* user, const ConfigureWifiParams& p, JsonWriter& w) = nullptr;
         Err (*cut_paper)(void* user, JsonWriter& w) = nullptr;
     };
 

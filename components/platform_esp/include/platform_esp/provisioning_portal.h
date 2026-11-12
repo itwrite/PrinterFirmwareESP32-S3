@@ -34,6 +34,8 @@ public:
 
     // 检查是否有已保存的凭据
     static bool has_saved_credentials() noexcept;
+    static bool credentials_match(const char* ssid, const char* password) noexcept;
+    static Err save_credentials(const char* ssid, const char* password) noexcept;
 
     // 用已保存的凭据尝试 STA 连接
     // 返回 true = 连接成功

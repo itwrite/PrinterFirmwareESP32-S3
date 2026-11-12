@@ -59,6 +59,9 @@ size_t command_count() noexcept;
 
 const char* param_type_name(ParamType t) noexcept;
 
+// Dedicated motor commissioning command uses bounded low-speed settings.
+constexpr uint32_t kMaxStepperTestPulses = 1600;
+
 // ---------------------------------------------------------------------------
 // 元数据写出（与校验共享同一张表；写出器无深度/容量以外的限制）
 class JsonWriter;

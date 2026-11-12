@@ -6,4 +6,7 @@ idf_component_register(
          "src/airprint_probe.cpp"
     INCLUDE_DIRS "include"
       REQUIRES airprint_core core printer_hal platform_esp lwip freertos esp_timer mdns
-)
+ )
+if(IJPD_STEPPER_GPIO_TEST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE IJPD_STEPPER_GPIO_TEST_ENABLED=1)
+endif()

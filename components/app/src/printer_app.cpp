@@ -11,7 +11,10 @@
 #include "platform_esp/mdns_broadcast.h"
 #include "platform_esp/task_layout.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/idf_additions.h"
+#include "freertos/task.h"
 
 namespace ijpd {
 namespace {
@@ -80,6 +83,58 @@ Err PrinterApp::hook_feed_paper(void*, const FeedPaperParams& p, JsonWriter& w) 
     return PrintService::hook_feed_paper(&PrintService::instance(), p, w);
 }
 
+Err PrinterApp::hook_stepper_hw_test(void* user, const StepperTestParams& p,
+                                     JsonWriter& w) noexcept {
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+    auto* self = static_cast<PrinterApp*>(user);
+    if (self == nullptr || PrintService::instance().has_active_job()) {
+        return Err::JOB_ALREADY_RUNNING;
+    }
+    const Err result = self->tmc2209_stepper_.diagnostic_pulses(
+        p.axis, p.pulses, 500u, p.direction_high);
+    if (result != Err::OK) return result;
+    const uint64_t distance_um =
+        (static_cast<uint64_t>(p.pulses) * 1000u +
+         Tmc2209StepperHal::kStepsPerMm / 2u) /
+        Tmc2209StepperHal::kStepsPerMm;
+    return w.begin_object() &&
+                   w.kv_cstr("axis", p.axis == StepperAxis::XCarriage ? "x" : "y") &&
+                   w.kv_i64("pulses", p.pulses) &&
+                   w.kv_i64("frequency_hz", 500) &&
+                   w.kv_bool("direction_high", p.direction_high) &&
+                   w.kv_i64("distance_um", static_cast<int64_t>(distance_um)) &&
+                   w.end_object()
+               ? Err::OK
+               : Err::INTERNAL_ERROR;
+#else
+    (void)user;
+    (void)p;
+    (void)w;
+    return Err::UNSUPPORTED;
+#endif
+}
+
+Err PrinterApp::hook_configure_wifi(void* user, const ConfigureWifiParams& p,
+                                    JsonWriter& w) noexcept {
+    auto* self = static_cast<PrinterApp*>(user);
+    if (self == nullptr) return Err::INVALID_ARGUMENT;
+    if (PrintService::instance().has_active_job()) {
+        return Err::JOB_ALREADY_RUNNING;
+    }
+    const Err saved = self->wifi_.configure_credentials(p.ssid, p.password);
+    if (saved != Err::OK) return saved;
+    if (!w.begin_object() || !w.kv_cstr("status", "saved_restarting") ||
+        !w.kv_cstr("ssid", p.ssid) || !w.end_object()) {
+        return Err::INTERNAL_ERROR;
+    }
+    // The 100 ms service tick restarts only after this hook returns and the
+    // control response has been sent to the client.
+    self->wifi_restart_deadline_ms_ =
+        static_cast<uint32_t>(task_layout::now_ms()) + 2000u;
+    self->wifi_restart_pending_ = true;
+    return Err::OK;
+}
+
 Err PrinterApp::hook_cut_paper(void*, JsonWriter& w) noexcept {
     return PrintService::hook_cut_paper(&PrintService::instance(), w);
 }
@@ -127,6 +182,12 @@ void PrinterApp::airprint_start_task_(void* user) noexcept {
 #endif
 
 void PrinterApp::tick_services_() noexcept {
+    const uint32_t now_ms = static_cast<uint32_t>(task_layout::now_ms());
+    if (wifi_restart_pending_ &&
+        static_cast<int32_t>(now_ms - wifi_restart_deadline_ms_) >= 0) {
+        wifi_restart_pending_ = false;
+        esp_restart();
+    }
     if (config_.services.ble) ble_.poll();  // BLE 队列 -> 控制面
     if (config_.services.mqtt) mqtt_.poll();
     plane_.tick(task_layout::now_ms());
@@ -333,6 +394,13 @@ Err PrinterApp::start() noexcept {
     }
 #endif
 
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+    const Err stepper_gpio_result = tmc2209_stepper_.begin();
+    if (stepper_gpio_result != Err::OK) {
+        IJPD_LOGE(kTag, "TMC2209 GPIO init failed: %s", err_name(stepper_gpio_result));
+    }
+#endif
+
     if (config_.services.escpos_raw_tcp &&
         (config_.profile == nullptr ||
          !has_mode(config_.profile->data_modes, DataMode::EscPos))) {
@@ -349,7 +417,15 @@ Err PrinterApp::start() noexcept {
     di_.psram_available = mem_.psram_available;
     di_.psram_sizes_valid = mem_.psram_available;
     di_.print_width_um = config_.profile != nullptr ? config_.profile->print_width_um : 0;
-    di_.cap_paper_feed = true;   // Mock 走纸（真实电机 Phase 7）
+    di_.cap_paper_feed = true;   // Mock/配置的走纸实现
+    di_.cap_stepper_hardware_test = false;
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+    di_.cap_stepper_hardware_test = tmc2209_stepper_.supports_diagnostic_pulses();
+    if (di_.cap_stepper_hardware_test) {
+        ESP_LOGI(kTag, "TMC2209 pulse test GPIO ready: X STEP/DIR/EN=4/5/6; "
+                       "Y STEP/DIR/EN=7/15/16; EN held high");
+    }
+#endif
     di_.cap_cutter = (config_.profile != nullptr) && config_.profile->has_cutter;
     di_.cap_mock_print = true;
     di_.services = config_.services;
@@ -364,7 +440,11 @@ Err PrinterApp::start() noexcept {
     }
     PrintService& svc = PrintService::instance();
     svc.set_profile(config_.profile);
-    svc.set_hal_bundle(hal_bundle_);
+    PrinterHalBundle active_hal_bundle = hal_bundle_;
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+    active_hal_bundle.stepper = &tmc2209_stepper_;
+#endif
+    svc.set_hal_bundle(active_hal_bundle);
     svc.set_mqtt_context(config_.mqtt_base_topic, device_id_);
     svc.set_ble_data_callbacks(this, ble_data_hello_ack, ble_data_packet_ack);
     const Err se = svc.start(&mem_, &plane_);
@@ -373,11 +453,14 @@ Err PrinterApp::start() noexcept {
         // 打印能力降级，控制通道继续
     }
 
-    // 4) 路由能力（打印=PSRAM 可用；走纸=Mock；切纸=Profile）
+    // 4) 路由能力（打印=PSRAM 可用；走纸=当前 HAL；切纸=Profile）
     const bool print_ok = (se == Err::OK) && mem_.psram_available;
     const bool cutter_ok = (config_.profile != nullptr) && config_.profile->has_cutter;
-    router_.set_capabilities(Capabilities{print_ok, se == Err::OK, cutter_ok,
-                                          false, config_.services.ble});
+    Capabilities runtime_capabilities{print_ok, se == Err::OK, cutter_ok,
+                                      false, config_.services.ble};
+    runtime_capabilities.stepper_hw_test_supported = di_.cap_stepper_hardware_test;
+    di_.cap_stepper_hardware_test = runtime_capabilities.stepper_hw_test_supported;
+    router_.set_capabilities(runtime_capabilities);
     router_.set_profile(config_.profile);
     CommandRouter::Hooks hooks;
     hooks.user = this;
@@ -387,6 +470,8 @@ Err PrinterApp::start() noexcept {
     hooks.start_print = hook_start_print;
     hooks.cancel_print = hook_cancel_print;
     hooks.feed_paper = hook_feed_paper;
+    hooks.stepper_hw_test = hook_stepper_hw_test;
+    hooks.configure_wifi = hook_configure_wifi;
     hooks.cut_paper = hook_cut_paper;
     router_.set_hooks(hooks);
 
@@ -406,6 +491,7 @@ Err PrinterApp::start() noexcept {
         IJPD_LOGW(kTag, "wifi start failed (%s) - BLE channel still available",
                   err_name(e));
     }
+
 #if defined(IJPD_AIRPRINT_ENABLED)
     // Start the AirPrint HTTP listener before the other TCP/BLE services use
     // internal RAM. It is independent of STA association; DNS-SD waits until

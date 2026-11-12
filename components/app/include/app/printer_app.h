@@ -24,6 +24,9 @@
 #include "platform_esp/mqtt_adapter.h"
 #include "platform_esp/psram_allocator.h"
 #include "platform_esp/wifi_manager.h"
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+#include "printer_hal/tmc2209_stepper_hal.h"
+#endif
 #if defined(IJPD_AIRPRINT_ENABLED)
 #include "airprint_esp/airprint_probe.h"
 #endif
@@ -47,6 +50,8 @@ private:
     PrinterApp() noexcept = default;
     PrinterConfig config_{};
     PrinterHalBundle hal_bundle_{};
+    volatile bool wifi_restart_pending_ = false;
+    volatile uint32_t wifi_restart_deadline_ms_ = 0;
 
     // Router 钩子（结果写入）
     static Err hook_device_info(void* user, JsonWriter& w) noexcept;
@@ -55,6 +60,9 @@ private:
     static Err hook_start_print(void* user, const StartPrintParams& p, JsonWriter& w) noexcept;
     static Err hook_cancel_print(void* user, const CancelPrintParams& p, JsonWriter& w) noexcept;
     static Err hook_feed_paper(void* user, const FeedPaperParams& p, JsonWriter& w) noexcept;
+    static Err hook_stepper_hw_test(void* user, const StepperTestParams& p, JsonWriter& w) noexcept;
+    static Err hook_configure_wifi(void* user, const ConfigureWifiParams& p,
+                                   JsonWriter& w) noexcept;
     static Err hook_cut_paper(void* user, JsonWriter& w) noexcept;
 
     // ControlTcpServer Host 适配
@@ -102,6 +110,9 @@ private:
 #endif
 
     DeviceInfo di_{};
+#if defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+    Tmc2209StepperHal tmc2209_stepper_{};
+#endif
     char device_id_[16] = {0};
     bool mdns_started_ = false;  // Wi-Fi 就绪后惰性启动(tcp_tick 重试)
 #if defined(IJPD_AIRPRINT_ENABLED)

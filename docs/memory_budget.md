@@ -53,7 +53,7 @@
 | BLE 重组缓冲 | 1 × 2048 B | 单连接 |
 | JSON token 数组 | 3 × 64 × 16 B ≈ 3 KB | 每控制连接一份 |
 | JSON 写出器缓冲 | 3 × 1 KB = 3 KB | 分块流式输出 |
-| 响应帧缓冲 | 1 × 6144 B = 6 KB | `MAX_RESPONSE_FRAME_SIZE`（device_info 含命令元数据；ctrl 任务独占） |
+| 响应帧缓冲 | 1 × 8192 B = 8 KB | `MAX_RESPONSE_FRAME_SIZE`（device_info 含命令元数据及诊断命令；ctrl 任务独占） |
 | 事件队列 | 16 × 64 B = 1 KB | report_task 消费 |
 | 状态/统计/杂项 | ≈ 4 KB | |
 | **静态小计** | **≈ 22 KB** | |

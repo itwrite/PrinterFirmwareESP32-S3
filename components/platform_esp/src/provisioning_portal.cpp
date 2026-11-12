@@ -271,6 +271,46 @@ bool ProvisioningPortal::has_saved_credentials() noexcept {
     return has;
 }
 
+bool ProvisioningPortal::credentials_match(const char* ssid,
+                                           const char* password) noexcept {
+    if (ssid == nullptr || password == nullptr) return false;
+    nvs_handle_t handle;
+    if (nvs_open(kNvsNamespace, NVS_READONLY, &handle) != ESP_OK) return false;
+    char saved_ssid[33] = {};
+    char saved_password[65] = {};
+    size_t ssid_length = sizeof(saved_ssid);
+    size_t password_length = sizeof(saved_password);
+    const bool match =
+        nvs_get_str(handle, kNvsKeySsid, saved_ssid, &ssid_length) == ESP_OK &&
+        nvs_get_str(handle, kNvsKeyPass, saved_password, &password_length) == ESP_OK &&
+        std::strcmp(ssid, saved_ssid) == 0 &&
+        std::strcmp(password, saved_password) == 0;
+    nvs_close(handle);
+    return match;
+}
+
+Err ProvisioningPortal::save_credentials(const char* ssid,
+                                         const char* password) noexcept {
+    if (ssid == nullptr || password == nullptr) return Err::INVALID_ARGUMENT;
+    const size_t ssid_length = std::strlen(ssid);
+    const size_t password_length = std::strlen(password);
+    if (ssid_length == 0 || ssid_length > 32 || password_length > 64 ||
+        (password_length != 0 && password_length < 8)) {
+        return Err::INVALID_ARGUMENT;
+    }
+    nvs_handle_t handle;
+    if (nvs_open(kNvsNamespace, NVS_READWRITE, &handle) != ESP_OK) {
+        return Err::INTERNAL_ERROR;
+    }
+    const esp_err_t ssid_result = nvs_set_str(handle, kNvsKeySsid, ssid);
+    const esp_err_t pass_result = ssid_result == ESP_OK
+        ? nvs_set_str(handle, kNvsKeyPass, password) : ssid_result;
+    const esp_err_t commit_result = pass_result == ESP_OK
+        ? nvs_commit(handle) : pass_result;
+    nvs_close(handle);
+    return commit_result == ESP_OK ? Err::OK : Err::INTERNAL_ERROR;
+}
+
 bool ProvisioningPortal::try_connect_saved() noexcept {
     nvs_handle_t h;
     if (nvs_open(kNvsNamespace, NVS_READONLY, &h) != ESP_OK) return false;
@@ -494,14 +534,11 @@ void ProvisioningPortal::handle_connect_(int fd, const char* body,
     IJPD_LOGI(kTag, "connect: ssid=%s pass_len=%d", ssid, (int)strlen(pass));
 
     // 保存到 NVS
-    nvs_handle_t h;
-    if (nvs_open(kNvsNamespace, NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_str(h, kNvsKeySsid, ssid);
-        nvs_set_str(h, kNvsKeyPass, pass);
-        nvs_commit(h);
-        nvs_close(h);
-        IJPD_LOGI(kTag, "credentials saved to NVS");
+    if (save_credentials(ssid, pass) != Err::OK) {
+        send_json_(fd, R"json({"ok":false,"msg":"凭据保存失败"})json");
+        return;
     }
+    IJPD_LOGI(kTag, "credentials saved to NVS");
 
     // 立即响应（客户端收到后设备将重启并尝试连接）
     send_json_(fd, R"json({"ok":true,"ip":"rebooting"})json");

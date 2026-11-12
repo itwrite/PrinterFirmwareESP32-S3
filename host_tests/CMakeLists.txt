@@ -84,6 +84,7 @@ target_link_libraries(ijpd_app PUBLIC ijpd_core)
 
 add_library(ijpd_printer_hal STATIC
     ${PRINTER_HAL_DIR}/src/ricoh_mh5440_mock_hal.cpp
+    ${PRINTER_HAL_DIR}/src/stepper_hal_mock.cpp
 )
 target_include_directories(ijpd_printer_hal PUBLIC ${PRINTER_HAL_DIR}/include)
 target_link_libraries(ijpd_printer_hal PUBLIC ijpd_core)

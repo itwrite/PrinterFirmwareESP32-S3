@@ -48,6 +48,7 @@ DeviceInfo mock_di() {
     di.cap_paper_feed = true;
     di.cap_cutter = false;
     di.cap_mock_print = true;
+    di.services.wifi = true;
     return di;
 }
 
@@ -109,10 +110,13 @@ int main() {
                std::string::npos);
 
     // ---- 3. commands 元数据与 schema 同源 ----
-    CHECK_EQ(count_of(out, "\"cmd\":\""), 7u);
-    CHECK_EQ(count_of(out, "\"key\":\""), 17u);  // raster metadata
+    CHECK_EQ(count_of(out, "\"cmd\":\""), 9u);
+    CHECK_EQ(count_of(out, "\"key\":\""), 22u);  // raster + stepper + Wi-Fi metadata
+    CHECK_TRUE(near_after(out, "\"cmd\":\"configure_wifi\"", "\"supported\":true", 256));
+    CHECK_TRUE(out.find(R"("key":"password","label":"Wi-Fi 密码")") != std::string::npos);
     CHECK_TRUE(near_after(out, "\"cmd\":\"cut_paper\"", "\"supported\":false"));
     CHECK_TRUE(near_after(out, "\"cmd\":\"feed_paper\"", "\"supported\":true"));
+    CHECK_TRUE(near_after(out, "\"cmd\":\"stepper_hw_test\"", "\"supported\":false"));
     CHECK_TRUE(near_after(out, "\"cmd\":\"start_print\"", "\"supported\":true"));
     CHECK_TRUE(near_after(out, "\"cmd\":\"get_device_info\"", "\"supported\":true"));
     CHECK_TRUE(out.find("\"ble_data_transport\":false") != std::string::npos);

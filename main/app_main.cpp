@@ -7,6 +7,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_system.h"
 
 namespace {
 
@@ -34,18 +35,20 @@ extern "C" void app_main(void) {
     };
     static constexpr ijpd::PrinterConfig kVariant = {
         .profile = &ijpd::profiles::kRicohMh5440Mock,
-        .services = {
-            .wifi = true,
-            .ble = true,
-            .ijpd_tcp = true,
-#if defined(IJPD_AIRPRINT_ENABLED)
-            .airprint = true,
+         .services = {
+             .wifi = true,
+#if !defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+             .ble = true,
+#endif
+             .ijpd_tcp = true,
+#if defined(IJPD_AIRPRINT_ENABLED) && !defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
+             .airprint = true,
 #endif
         },
         .device_model = "RICOH-MH5440-MOCK",
         .fw_version = "0.3.0",
         .ble_name = "IJPD-Printer",
-#if defined(IJPD_AIRPRINT_ENABLED)
+#if defined(IJPD_AIRPRINT_ENABLED) && !defined(IJPD_STEPPER_GPIO_TEST_ENABLED)
         .airprint = {
             .port = 631,
             .accept_print_jobs = true,

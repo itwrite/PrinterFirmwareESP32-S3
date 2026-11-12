@@ -21,6 +21,10 @@ struct TestHooks {
     static bool cancel_called;
     static FeedPaperParams last_feed;
     static bool feed_called;
+    static StepperTestParams last_stepper_test;
+    static bool stepper_test_called;
+    static ConfigureWifiParams last_wifi;
+    static bool configure_wifi_called;
     static bool device_info_called;
     static bool status_called;
     static bool cut_called;
@@ -30,6 +34,9 @@ struct TestHooks {
     static void reset() {
         last_start = StartPrintParams{};
         start_called = cancel_called = feed_called = device_info_called = false;
+        stepper_test_called = false;
+        last_wifi = ConfigureWifiParams{};
+        configure_wifi_called = false;
         status_called = cut_called = false;
         hook_err = Err::OK;
         partial_write_fail = false;
@@ -83,6 +90,20 @@ struct TestHooks {
                    ? Err::OK
                    : Err::INTERNAL_ERROR;
     }
+    static Err h_stepper_test(void*, const StepperTestParams& p, JsonWriter& w) {
+        last_stepper_test = p;
+        stepper_test_called = true;
+        return (w.begin_object() && w.kv_i64("pulses", p.pulses) &&
+                w.kv_i64("frequency_hz", 500) && w.end_object())
+                   ? Err::OK : Err::INTERNAL_ERROR;
+    }
+    static Err h_configure_wifi(void*, const ConfigureWifiParams& p, JsonWriter& w) {
+        last_wifi = p;
+        configure_wifi_called = true;
+        return (w.begin_object() && w.kv_cstr("status", "saved_restarting") &&
+                w.kv_cstr("ssid", p.ssid) && w.end_object())
+                   ? Err::OK : Err::INTERNAL_ERROR;
+    }
     static Err h_cut(void*, JsonWriter& w) {
         cut_called = true;
         if (hook_err != Err::OK) return hook_err;
@@ -97,6 +118,8 @@ struct TestHooks {
         hk.cancel_print = h_cancel;
         hk.get_print_status = h_status;
         hk.feed_paper = h_feed;
+        hk.stepper_hw_test = h_stepper_test;
+        hk.configure_wifi = h_configure_wifi;
         hk.cut_paper = h_cut;
         r.set_hooks(hk);
         r.set_capabilities(Capabilities{true, true, false});  // 切纸默认不支持
@@ -109,6 +132,10 @@ CancelPrintParams TestHooks::last_cancel{};
 bool TestHooks::cancel_called = false;
 FeedPaperParams TestHooks::last_feed{};
 bool TestHooks::feed_called = false;
+StepperTestParams TestHooks::last_stepper_test{};
+bool TestHooks::stepper_test_called = false;
+ConfigureWifiParams TestHooks::last_wifi{};
+bool TestHooks::configure_wifi_called = false;
 bool TestHooks::device_info_called = false;
 bool TestHooks::status_called = false;
 bool TestHooks::cut_called = false;
@@ -512,7 +539,7 @@ int main() {
 
     // ================= 12. schema 单一数据源一致性 =================
     {
-        CHECK_EQ(command_count(), 7u);
+        CHECK_EQ(command_count(), 9u);
         CHECK_TRUE(find_command("start_print", 11) != nullptr);
         CHECK_TRUE(find_command("nope", 4) == nullptr);
         // 每个命令的 cmd 与 find 互查
@@ -521,6 +548,49 @@ int main() {
             CHECK_TRUE(c != nullptr);
             CHECK_TRUE(find_command(c->cmd, std::strlen(c->cmd)) == c);
         }
+    }
+
+    // ================= 12b. Wi-Fi 配置命令参数与密码不回显 =================
+    {
+        CommandRouter r;
+        TestHooks::reset();
+        TestHooks::install(r);
+        Out out = run(r, R"({"msg_id":"wifi0","cmd":"configure_wifi","data":{"ssid":"HONOR_300_Pro","password":"chan1230"}})");
+        CHECK_TRUE(out.code == Err::OK);
+        CHECK_TRUE(TestHooks::configure_wifi_called);
+        CHECK_EQ_STR(TestHooks::last_wifi.ssid, "HONOR_300_Pro");
+        CHECK_EQ_STR(TestHooks::last_wifi.password, "chan1230");
+        CHECK_TRUE(out.resp.find("chan1230") == std::string::npos);
+
+        TestHooks::configure_wifi_called = false;
+        out = run(r, R"({"msg_id":"wifi1","cmd":"configure_wifi","data":{"ssid":"honor","password":"short"}})");
+        CHECK_TRUE(out.code == Err::INVALID_ARGUMENT);
+        CHECK_TRUE(!TestHooks::configure_wifi_called);
+    }
+
+    // ================= 12a. 有界步进硬件验脚命令 =================
+    {
+        CommandRouter r;
+        TestHooks::reset();
+        TestHooks::install(r);
+        Out out = run(r, R"({"msg_id":"st0","cmd":"stepper_hw_test","data":{"axis":"y","pulses":1600,"direction_high":false}})");
+        CHECK_TRUE(out.code == Err::UNSUPPORTED);
+        CHECK_TRUE(!TestHooks::stepper_test_called);
+
+        Capabilities capabilities{true, true, false};
+        capabilities.stepper_hw_test_supported = true;
+        r.set_capabilities(capabilities);
+        out = run(r, R"({"msg_id":"st1","cmd":"stepper_hw_test","data":{"axis":"x","pulses":1600,"direction_high":true}})");
+        CHECK_TRUE(out.code == Err::OK);
+        CHECK_TRUE(TestHooks::stepper_test_called);
+        CHECK_TRUE(TestHooks::last_stepper_test.axis == StepperAxis::XCarriage);
+        CHECK_EQ(TestHooks::last_stepper_test.pulses, 1600u);
+        CHECK_TRUE(TestHooks::last_stepper_test.direction_high);
+
+        TestHooks::stepper_test_called = false;
+        out = run(r, R"({"msg_id":"st2","cmd":"stepper_hw_test","data":{"axis":"y","pulses":1601}})");
+        CHECK_TRUE(out.code == Err::INVALID_ARGUMENT);
+        CHECK_TRUE(!TestHooks::stepper_test_called);
     }
 
     // ================= 13. 端到端：真 device_info result 组装 =================
@@ -540,6 +610,7 @@ int main() {
             di.cap_paper_feed = true;
             di.cap_cutter = false;
             di.cap_mock_print = true;
+            di.services.wifi = true;
             return write_device_info_result(w, di);
         };
         r.set_hooks(hk);

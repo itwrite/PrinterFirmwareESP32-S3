@@ -218,7 +218,7 @@ int main() {
 
     // ================= C. Profile 驱动 device_info =================
     {
-        char buf[6144];
+        char buf[cfg::MAX_RESPONSE_FRAME_SIZE];
         JsonWriter w(buf, sizeof(buf));
         DeviceInfo di{};
         di.device_id = "TP-58-001";

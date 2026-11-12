@@ -104,6 +104,8 @@ private:
     static void bfp_hello_cb_(void* user) noexcept;
     static void bfp_frame_cb_(void* user, const BinFrameParser::Frame& f) noexcept;
     void buffered_print_step_() noexcept;   // 打印相:缓存出行(print 任务)
+    Err move_print_scan_block_(const RasterMeta& first_row,
+                               uint32_t rows_in_block) noexcept;
     void finish_buffered_(PrintPipeline::Event::Kind kind, Err code) noexcept;
     void close_data_socket_() noexcept;
     void close_raw_socket_() noexcept;
@@ -183,6 +185,7 @@ private:
     volatile uint32_t buf_rows_stored_ = 0;
     volatile uint32_t buf_rows_printed_ = 0;
     uint32_t buf_total_rows_ = 0;
+    uint32_t buf_job_timeout_ms_ = cfg::JOB_TOTAL_TIMEOUT_MS;
     uint32_t raster_rows_per_channel_ = 0;
     volatile uint64_t buf_recv_bytes_ = 0;
     volatile uint32_t buf_pkts_ = 0;

@@ -31,7 +31,7 @@ inline constexpr uint64_t BLE_MAX_JOB_BYTES = 512ull * 1024;
 // ---------------- 控制帧 ----------------
 inline constexpr char    FRAME_TERMINATOR      = '#';              // 控制帧结束符
 inline constexpr size_t  MAX_CONTROL_FRAME_SIZE = 2048;            // 入站 JSON 正文上限（不含 '#'）
-inline constexpr size_t  MAX_RESPONSE_FRAME_SIZE = 6144;           // 出站响应帧上限（APP 重组缓冲须 >= 此值）
+inline constexpr size_t  MAX_RESPONSE_FRAME_SIZE = 8192;           // 出站响应帧上限（含命令元数据，APP 重组缓冲须 >= 此值）
 inline constexpr uint32_t CTRL_FRAME_TIMEOUT_MS = 3000;            // 半帧重组超时（BLE/TCP 通用）
 
 // ---------------- JSON 子集 ----------------
