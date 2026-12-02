@@ -182,10 +182,27 @@ Err MockRicohMh5440Hal::submitRaster(const uint8_t* data, size_t len,
             default: break;
         }
 
-        // The common CMYK1 contract stores one bit per pixel. Decode packed
-        // bytes in batches instead of calling the general pixel unpacker and
-        // CRC updater once per pixel; the old per-pixel path dominated job
-        // time for multi-thousand-row pages.
+        // The common CMYK1 contract stores one bit per pixel. Statistics are
+        // computed per packed byte via popcount; the channel CRC still hashes
+        // the expanded 0/255 stream in 256-byte batches (unchanged semantics).
+        static const uint8_t kPopcount8[256] = {
+            0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4,
+            1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5,
+            1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
+            1, 2, 2, 3, 2, 3, 3, 4, 2, 3, 3, 4, 3, 4, 4, 5,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
+            2, 3, 3, 4, 3, 4, 4, 5, 3, 4, 4, 5, 4, 5, 5, 6,
+            3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
+            3, 4, 4, 5, 4, 5, 5, 6, 4, 5, 5, 6, 5, 6, 6, 7,
+            4, 5, 5, 6, 5, 6, 6, 7, 5, 6, 6, 7, 6, 7, 7, 8,
+        };
         uint8_t expanded[256];
         size_t expanded_len = 0;
         uint32_t pixels = 0;
@@ -193,13 +210,13 @@ Err MockRicohMh5440Hal::submitRaster(const uint8_t* data, size_t len,
         uint64_t intensity = 0;
         for (size_t byte = 0; byte < len && pixels < begin_config_.pixel_width; ++byte) {
             const uint8_t packed = data[byte];
+            if (packed != 0) {
+                const uint32_t popcount = kPopcount8[packed];
+                nonzero += popcount;
+                intensity += static_cast<uint64_t>(popcount) * 255u;
+            }
             for (int bit = 7; bit >= 0 && pixels < begin_config_.pixel_width; --bit) {
-                const uint8_t value = (packed & (1u << bit)) != 0 ? 255u : 0u;
-                expanded[expanded_len++] = value;
-                if (value != 0) {
-                    ++nonzero;
-                    intensity += value;
-                }
+                expanded[expanded_len++] = (packed & (1u << bit)) != 0 ? 255u : 0u;
                 ++pixels;
                 if (expanded_len == sizeof(expanded)) {
                     channel_crc_state_[channel] = crc32_update(

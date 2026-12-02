@@ -17,6 +17,7 @@ namespace ijpd {
 struct FeedRequest {
     uint32_t distance_um = 0;      // 走纸距离（微米）
     uint32_t um_per_second = 1000; // 速度（真实实现受加减速与机械上限约束）
+    bool direction_high = true;    // true=正向走纸（出纸），false=反向（退纸/回零）
 };
 
 class IStepperHal {

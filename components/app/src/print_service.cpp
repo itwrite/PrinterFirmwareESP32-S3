@@ -183,19 +183,47 @@ Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
         (static_cast<uint64_t>(profile_->print_width_um) *
          kMockStepsPerMm + 500u) / 1000u);
     const uint32_t band_index = first_row.row_index / kMockPrintheadRows;
-    const bool direction_high = (band_index & 1u) == 0;
+    const bool direction_high = ((first_row.plane_index + band_index) & 1u) == 0;
     const int64_t scan_started_us = esp_timer_get_time();
     const Err result = stepper_hal_->move_for_print(
         StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz,
         direction_high, &buf_cancel_);
     const int64_t scan_elapsed_ms =
         (esp_timer_get_time() - scan_started_us) / 1000;
-    IJPD_LOGI(kTag, "CMYK X scan plane=%u band=%u steps=%u max_hz=%u elapsed_ms=%lld result=%s",
+    IJPD_LOGI(kTag, "CMYK X scan plane=%u band=%u rows=%u steps=%u max_hz=%u elapsed_ms=%lld result=%s",
               static_cast<unsigned>(first_row.plane_index),
-              static_cast<unsigned>(first_row.row_index / kMockPrintheadRows),
+              static_cast<unsigned>(band_index),
+              static_cast<unsigned>(rows_in_block),
               static_cast<unsigned>(x_steps),
               static_cast<unsigned>(kPrintScanFrequencyHz),
               static_cast<long long>(scan_elapsed_ms), err_name(result));
+    return result;
+}
+
+// 顺序通道打印的 Y 轴运动(模式 2:纸不动,打印头 XY 龙门)。
+// band 间把头进给一个喷头高度;plane 末尾快速退回页首,使下一色从同一
+// 物理行序开始(套印)。Y 正向 = 头向页尾;极性按机械安装标定。
+Err PrintService::feed_paper_rows_(uint32_t rows, bool direction_high) noexcept {
+    if (stepper_hal_ == nullptr || rows == 0) return Err::OK;
+    const uint32_t dpi = profile_ != nullptr ? profile_->dpi : 0;
+    if (dpi == 0) return Err::OK;
+    const uint32_t um = static_cast<uint32_t>(
+        (static_cast<uint64_t>(rows) * 25400u + dpi / 2u) / dpi);
+    if (um == 0) return Err::OK;
+    FeedRequest req{};
+    req.distance_um = um;
+    // 进给用工作速度;回零(整页 297mm)用回程速度,均受 HAL 轴上限钳制。
+    req.um_per_second = (direction_high ? IJPD_Y_FEED_SPEED_MM_S
+                                        : IJPD_Y_RETURN_SPEED_MM_S) * 1000u;
+    req.direction_high = direction_high;
+    uint32_t moved_um = 0;
+    const int64_t started_us = esp_timer_get_time();
+    const Err result = stepper_hal_->feed(req, &moved_um);
+    const int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
+    IJPD_LOGI(kTag, "CMYK Y %s rows=%u um=%u elapsed_ms=%lld result=%s",
+              direction_high ? "feed" : "home",
+              static_cast<unsigned>(rows), static_cast<unsigned>(um),
+              static_cast<long long>(elapsed_ms), err_name(result));
     return result;
 }
 
@@ -565,7 +593,17 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         ph.channel_order[i] = self->profile_ != nullptr
             ? self->profile_->channel_order[i] : display_order[i];
     }
-    (void)self->printhead_hal_->begin(ph);
+    const Err begin_err = self->printhead_hal_->begin(ph);
+    IJPD_LOGI(kTag, "printhead begin: err=%s row_bytes=%u rows_per_plane=%u "
+                    "planes=%u ch=%u bits=%u w=%u seq=%d disp=%d layout=%d",
+              err_name(begin_err), static_cast<unsigned>(ph.row_bytes),
+              static_cast<unsigned>(ph.rows_per_plane),
+              static_cast<unsigned>(ph.plane_count),
+              static_cast<unsigned>(ph.channel_count),
+              static_cast<unsigned>(ph.pixel_bits),
+              static_cast<unsigned>(ph.pixel_width),
+              ph.sequential_channels ? 1 : 0, ph.dispatch_planar_rows ? 1 : 0,
+              static_cast<int>(ph.raster_layout));
 
     if (!self->buffered_) {
         // 还原显示(旧路径):像素宽 = 每行字节数×8/位深;像素高 = 总行数/平面数
@@ -1008,7 +1046,7 @@ void PrintService::buffered_print_step_() noexcept {
         uint32_t rows_in_band = 1;
         const bool cmyk_print_motion = profile_ != nullptr &&
             profile_->pixel_format == PixelFormat::CMYK1 &&
-            profile_->print_channels_sequentially && raster_dispatch_planes_ &&
+            profile_->print_channels_sequentially &&
             stepper_hal_ != nullptr &&
             stepper_hal_->supports_print_motion();
         if (cmyk_print_motion) {
@@ -1040,6 +1078,16 @@ void PrintService::buffered_print_step_() noexcept {
             fp_bytes_ += bpr;
         }
         if (e != Err::OK) {
+            IJPD_LOGW(kTag, "submitRaster failed: err=%s row=%u/%u band_rows=%u "
+                            "plane=%u row_index=%u bpr=%u peek=%d stored=%u",
+                      err_name(e), static_cast<unsigned>(start_row),
+                      static_cast<unsigned>(buf_total_rows_),
+                      static_cast<unsigned>(rows_in_band),
+                      static_cast<unsigned>(first_meta.plane_index),
+                      static_cast<unsigned>(first_meta.row_index),
+                      static_cast<unsigned>(bpr),
+                      DisplayService::instance().peek_row(start_row) != nullptr ? 1 : 0,
+                      static_cast<unsigned>(buf_rows_stored_));
             finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
             return;
         }
@@ -1050,6 +1098,12 @@ void PrintService::buffered_print_step_() noexcept {
             e = move_print_scan_block_(first_meta, rows_in_band);
             if (buf_cancel_ || e == Err::JOB_CANCELLED) return;
             if (e != Err::OK) {
+                IJPD_LOGW(kTag, "move_print_scan_block failed: err=%s plane=%u "
+                                "row=%u rows_in_band=%u",
+                          err_name(e),
+                          static_cast<unsigned>(first_meta.plane_index),
+                          static_cast<unsigned>(first_meta.row_index),
+                          static_cast<unsigned>(rows_in_band));
                 finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
                 return;
             }
@@ -1062,6 +1116,31 @@ void PrintService::buffered_print_step_() noexcept {
             if (row != nullptr) DisplayService::instance().feed_row(row_index, row, bpr);
         }
         buf_rows_printed_ = start_row + rows_in_band;
+
+        // 顺序通道纸轴运动:band 间进给一个喷头高度;plane 打完后退回页首
+        // (最后一色除外——任务即将完成,纸停在出纸位置)。
+        if (cmyk_print_motion) {
+            const bool plane_done =
+                first_meta.row_index + rows_in_band >= raster_rows_per_channel_;
+            const bool last_plane = static_cast<uint32_t>(first_meta.plane_index) +
+                1u >= (profile_ != nullptr && profile_->channel_count != 0
+                           ? profile_->channel_count : raster_channel_count_);
+            const bool need_home = plane_done && !last_plane;
+            if (!plane_done || need_home) {
+                const Err motion = feed_paper_rows_(
+                    plane_done ? raster_rows_per_channel_ : rows_in_band,
+                    !plane_done);
+                if (motion != Err::OK) {
+                    IJPD_LOGW(kTag, "paper feed failed: err=%s plane=%u done=%d",
+                              err_name(motion),
+                              static_cast<unsigned>(first_meta.plane_index),
+                              plane_done ? 1 : 0);
+                    finish_buffered_(PrintPipeline::Event::Kind::Failed,
+                                     Err::HAL_FAULT);
+                    return;
+                }
+            }
+        }
 
         PrintPipeline::Event ev{};
         ev.kind = PrintPipeline::Event::Kind::Progress;

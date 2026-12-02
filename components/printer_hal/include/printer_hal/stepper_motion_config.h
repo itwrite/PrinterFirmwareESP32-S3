@@ -7,7 +7,7 @@
 #define IJPD_STEPPER_FULL_STEPS_PER_REV 200u
 #endif
 #ifndef IJPD_STEPPER_MICROSTEPS
-#define IJPD_STEPPER_MICROSTEPS 16u
+#define IJPD_STEPPER_MICROSTEPS 8u
 #endif
 #ifndef IJPD_X_PULLEY_TEETH
 #define IJPD_X_PULLEY_TEETH 20u
@@ -56,15 +56,22 @@
 #define IJPD_X_RETURN_REQUIRED_RAMP_MM \
     ((IJPD_X_RETURN_SPEED_MM_S * IJPD_X_RETURN_SPEED_MM_S + \
       2u * IJPD_X_ACCEL_MM_S2 - 1u) / (2u * IJPD_X_ACCEL_MM_S2))
-// Y feed mock profile. The existing synchronous RMT pulse engine is unchanged.
+// Y axis motion profile. Mode 2 kinematics: the paper stays fixed and the
+// printhead rides both X and Y carriages, so Y is a belt-driven slide with
+// the same class of capability as X (not a friction feed roller).
 #ifndef IJPD_Y_FEED_SPEED_MM_S
-#define IJPD_Y_FEED_SPEED_MM_S 80u
+#define IJPD_Y_FEED_SPEED_MM_S 200u
+#endif
+#ifndef IJPD_Y_RETURN_SPEED_MM_S
+#define IJPD_Y_RETURN_SPEED_MM_S 450u
 #endif
 #ifndef IJPD_Y_ACCEL_MM_S2
 #define IJPD_Y_ACCEL_MM_S2 1000u
 #endif
 #define IJPD_Y_FEED_SPEED_STEPS_S \
     (IJPD_Y_FEED_SPEED_MM_S * IJPD_STEPPER_STEPS_PER_MM)
+#define IJPD_Y_RETURN_SPEED_STEPS_S \
+    (IJPD_Y_RETURN_SPEED_MM_S * IJPD_STEPPER_STEPS_PER_MM)
 #define IJPD_Y_FEED_STEP_PERIOD_NS \
     (1000000000u / IJPD_Y_FEED_SPEED_STEPS_S)
 

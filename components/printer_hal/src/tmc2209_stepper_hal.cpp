@@ -18,6 +18,24 @@ Err map_error(esp_err_t error) noexcept {
     return Err::HAL_FAULT;
 }
 
+// Integer Newton square root (encoder callbacks run in RMT context: no FP).
+// Bit-halving initial guess keeps this at ~5 iterations even for 33-bit
+// inputs; the naive n/2 seed needs ~25 and starves the interrupt watchdog
+// at 144 kHz step rates.
+uint32_t isqrt64(uint64_t n) noexcept {
+    if (n < 2) return static_cast<uint32_t>(n);
+    uint32_t shift = 0;
+    uint64_t m = n;
+    while (m != 0) { ++shift; m >>= 1; }
+    uint32_t x = 1u << ((shift + 1) / 2);
+    uint64_t y = (static_cast<uint64_t>(x) + n / x) / 2;
+    while (y < x) {
+        x = static_cast<uint32_t>(y);
+        y = (x + n / x) / 2;
+    }
+    return x;
+}
+
 }  // namespace
 
 Tmc2209StepperHal::~Tmc2209StepperHal() {
@@ -98,7 +116,24 @@ size_t Tmc2209StepperHal::encode_print_scan_(
     constexpr uint32_t kStepResolutionHz = 10000000u;
     constexpr uint32_t kStepHighTicks = 20u;
     constexpr uint32_t kStartFrequencyHz = kMinPrintScanFrequencyHz;
-    constexpr uint32_t kRampPulses = kPrintRampPulses;
+    const uint64_t kRampPulses = scan.ramp_pulses != 0 ? scan.ramp_pulses : 1u;
+    // Constant-acceleration ramp: the step frequency squared grows linearly
+    // with pulse index. A linear-in-frequency ramp spends log(n) time in the
+    // slow region (0.5 s per edge at these settings); constant acceleration
+    // keeps the ramp at v_max * d_ramp^-1 (~0.2 s per edge) and is what the
+    // mechanical profile actually specifies.
+    const uint64_t f0_sq = static_cast<uint64_t>(kStartFrequencyHz) *
+                           kStartFrequencyHz;
+    const uint64_t fmax_sq = static_cast<uint64_t>(scan.max_frequency_hz) *
+                             scan.max_frequency_hz;
+    const uint64_t ramp_span = fmax_sq > f0_sq ? fmax_sq - f0_sq : 0;
+    // Hot path: the cruise region (ramp saturated) needs no per-symbol math,
+    // and the ramp region multiplies a precomputed increment instead of a
+    // 64-bit division per symbol. Both keep the RMT ISR well under budget
+    // at 144 kHz step rates.
+    const uint32_t cruise_period_ticks = isqrt64(f0_sq + ramp_span);
+    const uint32_t cruise_period = kStepResolutionHz / cruise_period_ticks;
+    const uint64_t ramp_increment = ramp_span / kRampPulses;
     size_t encoded = 0;
     for (; encoded < count; ++encoded) {
         if (scan.cancel_requested != nullptr && *scan.cancel_requested) break;
@@ -107,13 +142,15 @@ size_t Tmc2209StepperHal::encode_print_scan_(
         const uint32_t pulses_remaining = scan.pulses - pulse_index - 1u;
         const uint32_t ramp_position = pulse_index < pulses_remaining
             ? pulse_index : pulses_remaining;
-        const uint32_t ramp_distance = ramp_position < kRampPulses
+        const uint64_t ramp_distance = ramp_position < kRampPulses
             ? ramp_position : kRampPulses;
-        const uint32_t frequency_hz = kStartFrequencyHz +
-            static_cast<uint32_t>((static_cast<uint64_t>(ramp_distance) *
-                                   (scan.max_frequency_hz - kStartFrequencyHz)) /
-                                  kRampPulses);
-        const uint32_t period_ticks = kStepResolutionHz / frequency_hz;
+        uint32_t period_ticks;
+        if (ramp_distance >= kRampPulses) {
+            period_ticks = cruise_period;
+        } else {
+            const uint64_t f_sq = f0_sq + ramp_increment * ramp_distance;
+            period_ticks = kStepResolutionHz / isqrt64(f_sq);
+        }
         symbols[encoded] = rmt_symbol_word_t{
             .duration0 = static_cast<uint16_t>(kStepHighTicks),
             .level0 = 1,
@@ -222,8 +259,19 @@ Err Tmc2209StepperHal::feed(const FeedRequest& request, uint32_t* moved_um) {
     // um/s * steps/mm / um_per_mm = steps/s.
     uint32_t frequency = static_cast<uint32_t>((frequency_numerator + 999u) / 1000u);
     if (frequency == 0) frequency = 1;
-    if (frequency > kMaxFeedFrequencyHz) frequency = kMaxFeedFrequencyHz;
-    const Err result = run_pulses_(StepperAxis::YPaperFeed, pulses, frequency, true, false);
+    // Mode 2: Y carries the printhead on a belt slide, so it may use the
+    // carriage-class speed ceiling rather than the friction-feed limit.
+    if (frequency > kMaxYMotionFrequencyHz) frequency = kMaxYMotionFrequencyHz;
+    // Short moves (band feeds) ramp over 2 mm for snappy head steps; long
+    // moves (page home) ramp over 15 mm to keep acceleration belt-friendly.
+    const uint32_t ramp_pulses = pulses < 50u * kStepsPerMm
+        ? 2u * kStepsPerMm : 15u * kStepsPerMm;
+    // Constant-acceleration ramp (shared with the X print scan encoder):
+    // a hard start at carriage speeds would stall the motor; the low-speed
+    // legacy constant-rate path is kept only for diagnostics.
+    const Err result = run_print_scan_(StepperAxis::YPaperFeed, pulses, frequency,
+                                       request.direction_high, ramp_pulses,
+                                       nullptr);
     if (result == Err::OK && moved_um != nullptr) {
         *moved_um = static_cast<uint32_t>((static_cast<uint64_t>(pulses) * 1000u +
                                            kStepsPerMm / 2u) / kStepsPerMm);
@@ -255,18 +303,25 @@ Err Tmc2209StepperHal::move_for_print(StepperAxis axis, uint32_t pulses,
         return Err::INVALID_ARGUMENT;
     }
     return run_print_scan_(axis, pulses, frequency_hz, direction_high,
-                           cancel_requested);
+                           kPrintRampPulses, cancel_requested);
 }
 
 Err Tmc2209StepperHal::run_print_scan_(
     StepperAxis axis, uint32_t pulses, uint32_t max_frequency_hz,
-    bool direction_high, const volatile bool* cancel_requested) noexcept {
+    bool direction_high, uint32_t ramp_pulses,
+    const volatile bool* cancel_requested) noexcept {
     if (!initialized_ || !healthy_ || mutex_ == nullptr) return Err::HAL_NOT_CONFIGURED;
     AxisOutput* const output = select_axis_(axis, &x_, &y_);
-    if (output == nullptr || axis != StepperAxis::XCarriage || pulses == 0 ||
-        pulses > kMaxPrintScanPulses ||
+    // Per-axis bounds: X prints a 210 mm carriage scan, Y moves the head
+    // across the page height (mode 2: paper fixed, XY gantry).
+    const bool is_x = axis == StepperAxis::XCarriage;
+    const uint32_t max_pulses = is_x ? kMaxPrintScanPulses : kMaxYMotionPulses;
+    const uint32_t max_frequency = is_x ? kMaxPrintScanFrequencyHz
+                                        : kMaxYMotionFrequencyHz;
+    if (output == nullptr || pulses == 0 ||
+        pulses > max_pulses ||
         max_frequency_hz < kMinPrintScanFrequencyHz ||
-        max_frequency_hz > kMaxPrintScanFrequencyHz) {
+        max_frequency_hz > max_frequency) {
         return Err::INVALID_ARGUMENT;
     }
     if (xSemaphoreTake(mutex_, portMAX_DELAY) != pdTRUE) return Err::INTERNAL_ERROR;
@@ -280,7 +335,8 @@ Err Tmc2209StepperHal::run_print_scan_(
     esp_rom_delay_us(2);
     gpio_set_level(static_cast<gpio_num_t>(output->enable_gpio), 0);
 
-    PrintScanPayload payload{pulses, max_frequency_hz, cancel_requested};
+    PrintScanPayload payload{pulses, max_frequency_hz, ramp_pulses,
+                             cancel_requested};
     const rmt_transmit_config_t transmission{.loop_count = 0, .flags = {}};
     esp_err_t error = rmt_transmit(output->channel, print_scan_encoder_, &payload,
                                    sizeof(payload), &transmission);

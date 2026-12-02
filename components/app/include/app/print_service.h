@@ -106,6 +106,8 @@ private:
     void buffered_print_step_() noexcept;   // 打印相:缓存出行(print 任务)
     Err move_print_scan_block_(const RasterMeta& first_row,
                                uint32_t rows_in_block) noexcept;
+    // 顺序通道打印的纸轴运动:band 间进给 / plane 间回零。
+    Err feed_paper_rows_(uint32_t rows, bool direction_high) noexcept;
     void finish_buffered_(PrintPipeline::Event::Kind kind, Err code) noexcept;
     void close_data_socket_() noexcept;
     void close_raw_socket_() noexcept;

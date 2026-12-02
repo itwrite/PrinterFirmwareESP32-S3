@@ -30,6 +30,13 @@ public:
     static constexpr uint32_t kMinPrintScanFrequencyHz = 320;
     static constexpr uint32_t kPrintScanFrequencyHz = IJPD_X_PRINT_SPEED_STEPS_S;
     static constexpr uint32_t kReturnFrequencyHz = IJPD_X_RETURN_SPEED_STEPS_S;
+    // Y carriage travel (mode 2: paper fixed, printhead on XY gantry).
+    static constexpr uint32_t kMaxYMotionPulses = 320u * kStepsPerMm;
+    static constexpr uint32_t kYFeedFrequencyHz = IJPD_Y_FEED_SPEED_STEPS_S;
+    static constexpr uint32_t kYReturnFrequencyHz = IJPD_Y_RETURN_SPEED_STEPS_S;
+    static constexpr uint32_t kMaxYMotionFrequencyHz =
+        kYReturnFrequencyHz > kYFeedFrequencyHz
+            ? kYReturnFrequencyHz : kYFeedFrequencyHz;
     static constexpr uint32_t kAccelBufferPulses = IJPD_X_ACCEL_BUFFER_STEPS;
     static constexpr uint32_t kPrintRampPulses = kAccelBufferPulses;
     static constexpr uint32_t kReturnRequiredRampPulses =
@@ -67,6 +74,7 @@ private:
     struct PrintScanPayload {
         uint32_t pulses;
         uint32_t max_frequency_hz;
+        uint32_t ramp_pulses;
         const volatile bool* cancel_requested;
     };
 
@@ -82,6 +90,7 @@ private:
                     bool diagnostic) noexcept;
     Err run_print_scan_(StepperAxis axis, uint32_t pulses,
                         uint32_t max_frequency_hz, bool direction_high,
+                        uint32_t ramp_pulses,
                         const volatile bool* cancel_requested) noexcept;
     static AxisOutput* select_axis_(StepperAxis axis, AxisOutput* x,
                                     AxisOutput* y) noexcept;
