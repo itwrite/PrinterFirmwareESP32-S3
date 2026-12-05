@@ -179,11 +179,14 @@ Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
     }
     // Scan X on all sequential CMYK passes. Alternate direction by band;
     // the Y axis remains stationary.
-    const uint32_t x_steps = static_cast<uint32_t>(
-        (static_cast<uint64_t>(profile_->print_width_um) *
-         kMockStepsPerMm + 500u) / 1000u);
-    const uint32_t band_index = first_row.row_index / kMockPrintheadRows;
-    const bool direction_high = ((first_row.plane_index + band_index) & 1u) == 0;
+    // 物理行程按安全区宽度(默认 200mm,左右各留 5mm 边,原点在左边距处
+    // 由机械定位);内容仍为全宽光栅,边缘 5mm 由页边距吸收。
+    const uint32_t x_steps = IJPD_X_PRINT_TRAVEL_MM * kMockStepsPerMm;
+    // Serpentine direction is a running state, not a (plane+band) parity:
+    // each scan must start from where the previous one ended. A parity
+    // formula flips at plane boundaries when bands-per-plane is even,
+    // driving the carriage into the end stop at the start of a new color.
+    const bool direction_high = scan_direction_high_;
     const int64_t scan_started_us = esp_timer_get_time();
     const Err result = stepper_hal_->move_for_print(
         StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz,
@@ -192,24 +195,78 @@ Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
         (esp_timer_get_time() - scan_started_us) / 1000;
     IJPD_LOGI(kTag, "CMYK X scan plane=%u band=%u rows=%u steps=%u max_hz=%u elapsed_ms=%lld result=%s",
               static_cast<unsigned>(first_row.plane_index),
-              static_cast<unsigned>(band_index),
+              static_cast<unsigned>(first_row.row_index / kMockPrintheadRows),
               static_cast<unsigned>(rows_in_block),
               static_cast<unsigned>(x_steps),
               static_cast<unsigned>(kPrintScanFrequencyHz),
               static_cast<long long>(scan_elapsed_ms), err_name(result));
+    if (result == Err::OK) scan_direction_high_ = !scan_direction_high_;
     return result;
 }
 
 // 顺序通道打印的 Y 轴运动(模式 2:纸不动,打印头 XY 龙门)。
 // band 间把头进给一个喷头高度;plane 末尾快速退回页首,使下一色从同一
 // 物理行序开始(套印)。Y 正向 = 头向页尾;极性按机械安装标定。
-Err PrintService::feed_paper_rows_(uint32_t rows, bool direction_high) noexcept {
-    if (stepper_hal_ == nullptr || rows == 0) return Err::OK;
+// 任务完成后的 X 归位:蛇形扫描的终点侧取决于 band 数奇偶(偶序号 band
+// 从左向右结束停在右端),完成任务时统一以线性打印速度走回起始 0 位。
+// scan_direction_high_ 已被最后一笔翻转:为 true 表示下一笔向右,即头
+// 当前停在左端(0),无需归位。
+Err PrintService::park_x_() noexcept {
+    if (stepper_hal_ == nullptr || scan_direction_high_) return Err::OK;
+    const uint32_t steps = IJPD_X_PRINT_TRAVEL_MM * kMockStepsPerMm;
+    const int64_t started_us = esp_timer_get_time();
+    const Err result = stepper_hal_->move_for_print(
+        StepperAxis::XCarriage, steps, kPrintScanFrequencyHz,
+        false, &buf_cancel_);
+    IJPD_LOGI(kTag, "X park steps=%u elapsed_ms=%lld result=%s",
+              static_cast<unsigned>(steps),
+              static_cast<long long>((esp_timer_get_time() - started_us) / 1000),
+              err_name(result));
+    return result;
+}
+
+// Y 归位任务:与 X 归位并发(各自独立驱动器+独立 RMT 通道,按轴锁互斥)。
+void PrintService::y_home_task_trampoline_(void* arg) noexcept {
+    static_cast<PrintService*>(arg)->y_home_task_(arg);
+}
+
+void PrintService::y_home_task_(void* arg) noexcept {
+    (void)arg;
+    y_home_result_ = feed_paper_rows_(y_home_rows_, false);
+    y_home_done_ = true;
+    vTaskDelete(nullptr);
+}
+
+// 完成序列:X 走回蛇形起点、Y 走回页首,双轴同时运动(对角线归位)。
+// Y 归位量由调用方写入 y_home_rows_。任一轴失败以 HAL_FAULT 上报。
+Err PrintService::home_xy_() noexcept {
+    if (stepper_hal_ == nullptr) return Err::OK;
+    y_home_done_ = false;
+    y_home_result_ = Err::OK;
+    BaseType_t created = xTaskCreatePinnedToCore(
+        y_home_task_trampoline_, "yhome", task_layout::kStackPrint, this,
+        task_layout::kPrioPrint, nullptr, 1);
+    if (created != pdPASS) {
+        // 任务创建失败:串行退化,仍保证归位。
+        const Err y_err = feed_paper_rows_(y_home_rows_, false);
+        const Err x_err = park_x_();
+        return y_err != Err::OK ? y_err : x_err;
+    }
+    const Err x_err = park_x_();
+    while (!y_home_done_) vTaskDelay(1);
+    return x_err != Err::OK ? x_err : y_home_result_;
+}
+
+Err PrintService::feed_paper_rows_(uint32_t rows, bool direction_high) noexcept {    if (stepper_hal_ == nullptr || rows == 0) return Err::OK;
     const uint32_t dpi = profile_ != nullptr ? profile_->dpi : 0;
     if (dpi == 0) return Err::OK;
-    const uint32_t um = static_cast<uint32_t>(
+    uint32_t um = static_cast<uint32_t>(
         (static_cast<uint64_t>(rows) * 25400u + dpi / 2u) / dpi);
     if (um == 0) return Err::OK;
+    // 行程比例标定:进给与回零同比例修正,色间回零才能精确归零。
+    um = static_cast<uint32_t>(
+        static_cast<uint64_t>(um) *
+        (1000000u + IJPD_Y_TRAVEL_COMPENSATION_PPM) / 1000000u);
     FeedRequest req{};
     req.distance_um = um;
     // 进给用工作速度;回零(整页 297mm)用回程速度,均受 HAL 轴上限钳制。
@@ -495,7 +552,11 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
     self->raster_dispatch_planes_ = self->raster_planar_ && self->raster_channel_count_ > 1;
     self->raster_sequential_ = self->raster_dispatch_planes_ &&
         self->profile_ != nullptr && self->profile_->print_channels_sequentially;
-    self->raster_rows_per_channel_ = profile_rows;
+    // RIG LIMIT: the current board travel is X<=200mm / Y<=260mm. Y raster
+    // is clamped to 3050 rows (258.3mm @300dpi) leaving ~2mm margin; X
+    // travel is set by IJPD_X_PRINT_TRAVEL_MM (190mm). Raise both when the
+    // full-A4 bed is available.
+    self->raster_rows_per_channel_ = profile_rows > 3050u ? 3050u : profile_rows;
     self->buffered_ = p.transport != StartPrintTransport::Ble && fits_page &&
     DisplayService::instance().begin_job(
             d_width, display_rows, d_bits, d_planes, p.bytes_per_row,
@@ -554,6 +615,8 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         self->buf_receiving_ = true;
         self->buf_printing_ = self->mqtt_transport_;
         self->buf_cancel_ = false;
+        // 每个任务从同一起始侧开始蛇形扫描(上任务结束方向不继承)。
+        self->scan_direction_high_ = true;
         if (self->bfp_rx_.begin_job(self->buf_cfg_) != Err::OK ||
             self->bfp_rx_.set_payload_buffer(self->mem_->comp[0],
                                              cfg::MAX_PACKET_COMPRESSED_SIZE)
@@ -1125,20 +1188,47 @@ void PrintService::buffered_print_step_() noexcept {
             const bool last_plane = static_cast<uint32_t>(first_meta.plane_index) +
                 1u >= (profile_ != nullptr && profile_->channel_count != 0
                            ? profile_->channel_count : raster_channel_count_);
-            const bool need_home = plane_done && !last_plane;
-            if (!plane_done || need_home) {
-                const Err motion = feed_paper_rows_(
-                    plane_done ? raster_rows_per_channel_ : rows_in_band,
-                    !plane_done);
-                if (motion != Err::OK) {
-                    IJPD_LOGW(kTag, "paper feed failed: err=%s plane=%u done=%d",
-                              err_name(motion),
-                              static_cast<unsigned>(first_meta.plane_index),
-                              plane_done ? 1 : 0);
+            if (plane_done && last_plane) {
+                IJPD_LOGI(kTag, "last band done, homing to 0,0");
+                // 全部色打完:X 回蛇形起点与 Y 回页首并发,一次归位到 0,0。
+                // Y 归位量 = 本色累计进给(末 band 起始行),clamp 到当前
+                // 位置,坐标不允许越过 0(否则撞限位)。
+                y_home_rows_ = first_meta.row_index < y_pos_rows_
+                    ? first_meta.row_index : y_pos_rows_;
+                const Err home_err = home_xy_();
+                if (home_err != Err::OK) {
                     finish_buffered_(PrintPipeline::Event::Kind::Failed,
                                      Err::HAL_FAULT);
                     return;
                 }
+                y_pos_rows_ = 0;
+            } else if (plane_done) {
+                // 色间回零:Y 单独退回页首(下一色从 0 开始套印),
+                // X 蛇形停在左端 0 不动。回零量 = 本色实际累计进给。
+                y_home_rows_ = first_meta.row_index < y_pos_rows_
+                    ? first_meta.row_index : y_pos_rows_;
+                const Err motion = feed_paper_rows_(y_home_rows_, false);
+                if (motion != Err::OK) {
+                    IJPD_LOGW(kTag, "plane home failed: err=%s plane=%u",
+                              err_name(motion),
+                              static_cast<unsigned>(first_meta.plane_index));
+                    finish_buffered_(PrintPipeline::Event::Kind::Failed,
+                                     Err::HAL_FAULT);
+                    return;
+                }
+                y_pos_rows_ = 0;
+            } else {
+                // band 间进给(正向,不会越过 0)。
+                const Err motion = feed_paper_rows_(rows_in_band, true);
+                if (motion != Err::OK) {
+                    IJPD_LOGW(kTag, "paper feed failed: err=%s plane=%u",
+                              err_name(motion),
+                              static_cast<unsigned>(first_meta.plane_index));
+                    finish_buffered_(PrintPipeline::Event::Kind::Failed,
+                                     Err::HAL_FAULT);
+                    return;
+                }
+                y_pos_rows_ += rows_in_band;
             }
         }
 
@@ -1152,6 +1242,14 @@ void PrintService::buffered_print_step_() noexcept {
             (buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
         enqueue_event_(ev);
         if (buf_rows_printed_ >= buf_total_rows_ && !buf_receiving_) {
+            y_home_rows_ = first_meta.row_index < y_pos_rows_
+                ? first_meta.row_index : y_pos_rows_;
+            const Err home_err = home_xy_();
+            if (home_err != Err::OK) {
+                finish_buffered_(PrintPipeline::Event::Kind::Failed,
+                                 Err::HAL_FAULT);
+                return;
+            }
             finish_buffered_(PrintPipeline::Event::Kind::Completed, Err::OK);
             return;
         }

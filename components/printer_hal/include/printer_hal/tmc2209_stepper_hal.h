@@ -109,11 +109,19 @@ private:
     AxisOutput x_{4, 5, 6, nullptr};
     AxisOutput y_{7, 15, 16, nullptr};
     rmt_encoder_handle_t repeat_encoder_ = nullptr;
-    rmt_encoder_handle_t print_scan_encoder_ = nullptr;
+    // Per-axis scan encoders: the IDF simple encoder keeps internal state
+    // (bytes_left), so X and Y moving concurrently each need their own
+    // instance or the two channels corrupt each other's transfer progress.
+    rmt_encoder_handle_t x_scan_encoder_ = nullptr;
+    rmt_encoder_handle_t y_scan_encoder_ = nullptr;
     rmt_symbol_word_t repeat_symbol_{};
-    SemaphoreHandle_t mutex_ = nullptr;
+    // Per-axis locks: X and Y move concurrently during the final park, so
+    // each axis serializes against itself only.
+    SemaphoreHandle_t x_mutex_ = nullptr;
+    SemaphoreHandle_t y_mutex_ = nullptr;
     volatile bool initialized_ = false;
-    volatile bool active_ = false;
+    volatile bool active_x_ = false;
+    volatile bool active_y_ = false;
     volatile bool healthy_ = true;
 };
 

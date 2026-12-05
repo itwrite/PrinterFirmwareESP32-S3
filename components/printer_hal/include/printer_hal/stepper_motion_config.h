@@ -29,6 +29,10 @@
 #if IJPD_X_PRINT_SPEED_MM_S < 150u || IJPD_X_PRINT_SPEED_MM_S > 350u
 #error "IJPD_X_PRINT_SPEED_MM_S must be in the range 150..350 mm/s"
 #endif
+// Physical X travel per scan.
+#ifndef IJPD_X_PRINT_TRAVEL_MM
+#define IJPD_X_PRINT_TRAVEL_MM 190u
+#endif
 #ifndef IJPD_X_RETURN_SPEED_MM_S
 #define IJPD_X_RETURN_SPEED_MM_S 450u
 #endif
@@ -67,6 +71,12 @@
 #endif
 #ifndef IJPD_Y_ACCEL_MM_S2
 #define IJPD_Y_ACCEL_MM_S2 1000u
+#endif
+// Y travel calibration: measured homing drift was -0.5mm per 137mm pass
+// (-0.36%). Applied as a ratio to every Y move so feed steps and the
+// final home cancel out. Tune by re-running the single-plane calibration.
+#ifndef IJPD_Y_TRAVEL_COMPENSATION_PPM
+#define IJPD_Y_TRAVEL_COMPENSATION_PPM (-3600)
 #endif
 #define IJPD_Y_FEED_SPEED_STEPS_S \
     (IJPD_Y_FEED_SPEED_MM_S * IJPD_STEPPER_STEPS_PER_MM)

@@ -54,13 +54,21 @@ Tmc2209StepperHal::~Tmc2209StepperHal() {
         (void)rmt_del_encoder(repeat_encoder_);
         repeat_encoder_ = nullptr;
     }
-    if (print_scan_encoder_ != nullptr) {
-        (void)rmt_del_encoder(print_scan_encoder_);
-        print_scan_encoder_ = nullptr;
+    if (x_scan_encoder_ != nullptr) {
+        (void)rmt_del_encoder(x_scan_encoder_);
+        x_scan_encoder_ = nullptr;
     }
-    if (mutex_ != nullptr) {
-        vSemaphoreDelete(mutex_);
-        mutex_ = nullptr;
+    if (y_scan_encoder_ != nullptr) {
+        (void)rmt_del_encoder(y_scan_encoder_);
+        y_scan_encoder_ = nullptr;
+    }
+    if (x_mutex_ != nullptr) {
+        vSemaphoreDelete(x_mutex_);
+        x_mutex_ = nullptr;
+    }
+    if (y_mutex_ != nullptr) {
+        vSemaphoreDelete(y_mutex_);
+        y_mutex_ = nullptr;
     }
 }
 
@@ -164,8 +172,9 @@ size_t Tmc2209StepperHal::encode_print_scan_(
 
 Err Tmc2209StepperHal::begin() {
     if (initialized_) return healthy_ ? Err::OK : Err::HAL_FAULT;
-    mutex_ = xSemaphoreCreateMutex();
-    if (mutex_ == nullptr) return Err::OUT_OF_MEMORY;
+    x_mutex_ = xSemaphoreCreateMutex();
+    y_mutex_ = xSemaphoreCreateMutex();
+    if (x_mutex_ == nullptr || y_mutex_ == nullptr) return Err::OUT_OF_MEMORY;
 
     const uint64_t pin_mask = (uint64_t{1} << x_.step_gpio) |
                               (uint64_t{1} << x_.direction_gpio) |
@@ -229,7 +238,13 @@ Err Tmc2209StepperHal::begin() {
     auto print_scan_encoder_configuration = encoder_configuration;
     print_scan_encoder_configuration.callback = encode_print_scan_;
     error = rmt_new_simple_encoder(&print_scan_encoder_configuration,
-                                   &print_scan_encoder_);
+                                   &x_scan_encoder_);
+    if (error != ESP_OK) {
+        healthy_ = false;
+        return map_error(error);
+    }
+    error = rmt_new_simple_encoder(&print_scan_encoder_configuration,
+                                   &y_scan_encoder_);
     if (error != ESP_OK) {
         healthy_ = false;
         return map_error(error);
@@ -310,7 +325,9 @@ Err Tmc2209StepperHal::run_print_scan_(
     StepperAxis axis, uint32_t pulses, uint32_t max_frequency_hz,
     bool direction_high, uint32_t ramp_pulses,
     const volatile bool* cancel_requested) noexcept {
-    if (!initialized_ || !healthy_ || mutex_ == nullptr) return Err::HAL_NOT_CONFIGURED;
+    if (!initialized_ || !healthy_ || x_mutex_ == nullptr || y_mutex_ == nullptr) {
+        return Err::HAL_NOT_CONFIGURED;
+    }
     AxisOutput* const output = select_axis_(axis, &x_, &y_);
     // Per-axis bounds: X prints a 210 mm carriage scan, Y moves the head
     // across the page height (mode 2: paper fixed, XY gantry).
@@ -324,12 +341,14 @@ Err Tmc2209StepperHal::run_print_scan_(
         max_frequency_hz > max_frequency) {
         return Err::INVALID_ARGUMENT;
     }
-    if (xSemaphoreTake(mutex_, portMAX_DELAY) != pdTRUE) return Err::INTERNAL_ERROR;
-    if (active_) {
-        (void)xSemaphoreGive(mutex_);
+    SemaphoreHandle_t* const axis_mutex = is_x ? &x_mutex_ : &y_mutex_;
+    volatile bool* const axis_active = is_x ? &active_x_ : &active_y_;
+    if (xSemaphoreTake(*axis_mutex, portMAX_DELAY) != pdTRUE) return Err::INTERNAL_ERROR;
+    if (*axis_active) {
+        (void)xSemaphoreGive(*axis_mutex);
         return Err::JOB_ALREADY_RUNNING;
     }
-    active_ = true;
+    *axis_active = true;
 
     gpio_set_level(static_cast<gpio_num_t>(output->direction_gpio), direction_high ? 1 : 0);
     esp_rom_delay_us(2);
@@ -338,7 +357,9 @@ Err Tmc2209StepperHal::run_print_scan_(
     PrintScanPayload payload{pulses, max_frequency_hz, ramp_pulses,
                              cancel_requested};
     const rmt_transmit_config_t transmission{.loop_count = 0, .flags = {}};
-    esp_err_t error = rmt_transmit(output->channel, print_scan_encoder_, &payload,
+    const rmt_encoder_handle_t scan_encoder =
+        is_x ? x_scan_encoder_ : y_scan_encoder_;
+    esp_err_t error = rmt_transmit(output->channel, scan_encoder, &payload,
                                    sizeof(payload), &transmission);
     if (error == ESP_OK) {
         const uint32_t timeout_ms = static_cast<uint32_t>(
@@ -350,8 +371,8 @@ Err Tmc2209StepperHal::run_print_scan_(
 
     gpio_set_level(static_cast<gpio_num_t>(output->step_gpio), 0);
     gpio_set_level(static_cast<gpio_num_t>(output->enable_gpio), 1);
-    active_ = false;
-    (void)xSemaphoreGive(mutex_);
+    *axis_active = false;
+    (void)xSemaphoreGive(*axis_mutex);
     if (error != ESP_OK) {
         healthy_ = false;
         disable_all_();
@@ -367,7 +388,8 @@ Err Tmc2209StepperHal::run_pulses_(StepperAxis axis, uint32_t pulses,
     if (!initialized_ || !healthy_) return Err::HAL_NOT_CONFIGURED;
     AxisOutput* const output = select_axis_(axis, &x_, &y_);
     if (output == nullptr || pulses == 0 || frequency_hz == 0 ||
-        frequency_hz > kMaxFeedFrequencyHz || mutex_ == nullptr) {
+        frequency_hz > kMaxFeedFrequencyHz || x_mutex_ == nullptr ||
+        y_mutex_ == nullptr) {
         return Err::INVALID_ARGUMENT;
     }
     if (diagnostic && (pulses > kMaxDiagnosticPulses ||
@@ -375,18 +397,21 @@ Err Tmc2209StepperHal::run_pulses_(StepperAxis axis, uint32_t pulses,
                        frequency_hz > kMaxDiagnosticFrequencyHz)) {
         return Err::INVALID_ARGUMENT;
     }
-    if (xSemaphoreTake(mutex_, portMAX_DELAY) != pdTRUE) return Err::INTERNAL_ERROR;
-    if (active_) {
-        (void)xSemaphoreGive(mutex_);
+    const bool is_x = axis == StepperAxis::XCarriage;
+    SemaphoreHandle_t* const axis_mutex = is_x ? &x_mutex_ : &y_mutex_;
+    volatile bool* const axis_active = is_x ? &active_x_ : &active_y_;
+    if (xSemaphoreTake(*axis_mutex, portMAX_DELAY) != pdTRUE) return Err::INTERNAL_ERROR;
+    if (*axis_active) {
+        (void)xSemaphoreGive(*axis_mutex);
         return Err::JOB_ALREADY_RUNNING;
     }
-    active_ = true;
+    *axis_active = true;
 
     const uint32_t period_ticks = kStepResolutionHz / frequency_hz;
     const uint32_t high_ticks = kStepHighUs * kStepResolutionHz / 1000000u;
     if (period_ticks <= high_ticks || pulses > static_cast<uint32_t>(INT_MAX)) {
-        active_ = false;
-        (void)xSemaphoreGive(mutex_);
+        *axis_active = false;
+        (void)xSemaphoreGive(*axis_mutex);
         return Err::INVALID_ARGUMENT;
     }
     gpio_set_level(static_cast<gpio_num_t>(output->direction_gpio), direction_high ? 1 : 0);
@@ -414,8 +439,8 @@ Err Tmc2209StepperHal::run_pulses_(StepperAxis axis, uint32_t pulses,
     }
     gpio_set_level(static_cast<gpio_num_t>(output->step_gpio), 0);
     gpio_set_level(static_cast<gpio_num_t>(output->enable_gpio), 1);
-    active_ = false;
-    (void)xSemaphoreGive(mutex_);
+    *axis_active = false;
+    (void)xSemaphoreGive(*axis_mutex);
     if (error != ESP_OK) {
         healthy_ = false;
         disable_all_();
@@ -425,12 +450,17 @@ Err Tmc2209StepperHal::run_pulses_(StepperAxis axis, uint32_t pulses,
 
 Err Tmc2209StepperHal::stop() {
     if (!initialized_) return Err::OK;
-    if (mutex_ != nullptr && xSemaphoreTake(mutex_, portMAX_DELAY) == pdTRUE) {
-        (void)rmt_tx_wait_all_done(x_.channel, 1000);
-        (void)rmt_tx_wait_all_done(y_.channel, 1000);
-        disable_all_();
-        active_ = false;
-        (void)xSemaphoreGive(mutex_);
+    if (x_mutex_ != nullptr && y_mutex_ != nullptr &&
+        xSemaphoreTake(x_mutex_, portMAX_DELAY) == pdTRUE) {
+        if (xSemaphoreTake(y_mutex_, portMAX_DELAY) == pdTRUE) {
+            (void)rmt_tx_wait_all_done(x_.channel, 1000);
+            (void)rmt_tx_wait_all_done(y_.channel, 1000);
+            disable_all_();
+            active_x_ = false;
+            active_y_ = false;
+            (void)xSemaphoreGive(y_mutex_);
+        }
+        (void)xSemaphoreGive(x_mutex_);
     }
     return Err::OK;
 }

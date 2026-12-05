@@ -108,6 +108,17 @@ private:
                                uint32_t rows_in_block) noexcept;
     // 顺序通道打印的纸轴运动:band 间进给 / plane 间回零。
     Err feed_paper_rows_(uint32_t rows, bool direction_high) noexcept;
+    // 任务完成后的 X 归位:蛇形终点取决于 band 数奇偶,统一线性走回 0 位。
+    Err park_x_() noexcept;
+    // 完成序列:X 走回蛇形起点与 Y 走回页首并发执行(双轴同时运动)。
+    void y_home_task_(void* arg) noexcept;
+    static void y_home_task_trampoline_(void* arg) noexcept;
+    Err home_xy_() noexcept;
+    volatile bool y_home_done_ = false;
+    Err y_home_result_ = Err::OK;
+    uint32_t y_home_rows_ = 0;
+    // Y 当前逻辑位置(自归零起的累计进给行数):归位量以此为上限,<0 不允许。
+    uint32_t y_pos_rows_ = 0;
     void finish_buffered_(PrintPipeline::Event::Kind kind, Err code) noexcept;
     void close_data_socket_() noexcept;
     void close_raw_socket_() noexcept;
@@ -182,6 +193,8 @@ private:
     volatile bool buf_receiving_ = false;
     volatile bool buf_printing_ = false;
     volatile bool buf_cancel_ = false;
+    // 蛇形扫描的运行方向:每次成功扫描翻转,任务开始时重置为初始方向。
+    bool scan_direction_high_ = true;
     BinFrameParser::JobConfig buf_cfg_{};
     uint32_t buf_carry_len_ = 0;
     volatile uint32_t buf_rows_stored_ = 0;
