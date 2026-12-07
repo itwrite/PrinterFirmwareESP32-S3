@@ -29,12 +29,12 @@
 #if IJPD_X_PRINT_SPEED_MM_S < 150u || IJPD_X_PRINT_SPEED_MM_S > 350u
 #error "IJPD_X_PRINT_SPEED_MM_S must be in the range 150..350 mm/s"
 #endif
-// Physical X travel per scan.
+// Physical X travel per scan: A5 width (148mm) per current bed limit.
 #ifndef IJPD_X_PRINT_TRAVEL_MM
-#define IJPD_X_PRINT_TRAVEL_MM 190u
+#define IJPD_X_PRINT_TRAVEL_MM 148u
 #endif
 #ifndef IJPD_X_RETURN_SPEED_MM_S
-#define IJPD_X_RETURN_SPEED_MM_S 450u
+#define IJPD_X_RETURN_SPEED_MM_S 200u
 #endif
 #ifndef IJPD_X_ACCEL_MM_S2
 #define IJPD_X_ACCEL_MM_S2 3000u
@@ -67,7 +67,7 @@
 #define IJPD_Y_FEED_SPEED_MM_S 200u
 #endif
 #ifndef IJPD_Y_RETURN_SPEED_MM_S
-#define IJPD_Y_RETURN_SPEED_MM_S 450u
+#define IJPD_Y_RETURN_SPEED_MM_S 200u
 #endif
 #ifndef IJPD_Y_ACCEL_MM_S2
 #define IJPD_Y_ACCEL_MM_S2 1000u

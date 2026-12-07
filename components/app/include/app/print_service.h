@@ -24,6 +24,7 @@
 #include "core/ble_data_protocol.h"
 #include "core/command_router.h"
 #include "core/crc32.h"
+#include "core/flow_meter.h"
 #include "core/mqtt_chunk_protocol.h"
 #include "core/print_pipeline.h"
 #include "printer_hal/cutter_hal.h"
@@ -104,6 +105,7 @@ private:
     static void bfp_hello_cb_(void* user) noexcept;
     static void bfp_frame_cb_(void* user, const BinFrameParser::Frame& f) noexcept;
     void buffered_print_step_() noexcept;   // 打印相:缓存出行(print 任务)
+    void streaming_print_step_() noexcept;  // Band Streaming:band-major 一遍过
     Err move_print_scan_block_(const RasterMeta& first_row,
                                uint32_t rows_in_block) noexcept;
     // 顺序通道打印的纸轴运动:band 间进给 / plane 间回零。
@@ -193,6 +195,10 @@ private:
     volatile bool buf_receiving_ = false;
     volatile bool buf_printing_ = false;
     volatile bool buf_cancel_ = false;
+    // Band Streaming 水位计量(任务书 §7.3/§7.6):启动阈值+高水位背压+水位上报。
+    FlowMeter buf_flow_;
+    bool buf_streaming_ = false;   // start_print streaming=true 时启用
+    bool buf_started_ = false;     // 已过启动阈值,开始消费
     // 蛇形扫描的运行方向:每次成功扫描翻转,任务开始时重置为初始方向。
     bool scan_direction_high_ = true;
     BinFrameParser::JobConfig buf_cfg_{};

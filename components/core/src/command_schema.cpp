@@ -102,6 +102,8 @@ constexpr ParamSpec kStartPrintParams[] = {
                    false, 1, 8),
     p_bool("cutter_after_finish", "完成后切纸", "设备不支持切纸时任务以警告完成",
            false, false),
+    p_bool("streaming", "Band Streaming", "流式打印:启动阈值+缓存水位背压+水位上报",
+           false, false),
 };
 
 constexpr ParamSpec kCancelPrintParams[] = {

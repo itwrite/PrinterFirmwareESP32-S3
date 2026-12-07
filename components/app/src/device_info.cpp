@@ -41,6 +41,7 @@ bool write_printhead_section(JsonWriter& w, const PrintProfile* pf) noexcept {
     if (!w.key("printhead") || !w.begin_object()) return false;
     if (pf != nullptr) {
         // Profile 提供：dpi / 宽度 / 像素格式（型号待硬件确认仍为 null）
+        // 当前 profile 即 A5 宽幅(148×210mm),App 光栅按此自动生成。
         if (!w.kv_null("brand")) return false;
         if (!w.kv_null("model")) return false;  // 真实喷头型号 Phase 7 填入
         if (!w.kv_null("nozzle_count")) return false;
@@ -51,6 +52,7 @@ bool write_printhead_section(JsonWriter& w, const PrintProfile* pf) noexcept {
         if (!w.kv_i64("bytes_per_row_min", pf->bytes_per_row_min)) return false;
         if (!w.kv_i64("bytes_per_row_max", pf->bytes_per_row_max)) return false;
         if (!w.kv_i64("print_height_px", pf->print_height_px)) return false;
+        if (!w.kv_i64("band_rows", pf->band_rows)) return false;
         if (!w.kv_i64("bits_per_channel", pf->bits_per_channel())) return false;
         if (!w.kv_i64("channel_count", pf->channel_count)) return false;
         if (!w.kv_cstr("raster_layout", pf->raster_layout == RasterLayout::Interleaved

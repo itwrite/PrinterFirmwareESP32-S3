@@ -82,6 +82,9 @@ inline constexpr bool has_sensor(SensorFlags s, SensorFlags m) noexcept {
 
 // ---- Profile 结构 ----
 struct PrintProfile {
+    // 打印 band 高度(喷头一次扫描覆盖的行数)。Mock 配置值,真实喷头到位后
+    // 按喷嘴结构重设(任务书 §5.1/§11.4——不得作为固定硬件常量)。
+    uint32_t band_rows = 180;
     // 身份
     PrinterType type = PrinterType::Unknown;
     const char* type_name = "unknown";   // 协议上报名（"thermal"/"inkjet"/...）

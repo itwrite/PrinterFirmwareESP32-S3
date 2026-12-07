@@ -1,5 +1,6 @@
 // ricoh_mh5440_mock_hal.cpp - Deterministic logical MH5440 mock.
 #include "printer_hal/ricoh_mh5440_mock_hal.h"
+#include <cstdio>
 
 #include "core/crc32.h"
 
@@ -149,8 +150,18 @@ Err MockRicohMh5440Hal::submitRaster(const uint8_t* data, size_t len,
     const uint8_t expected_plane = (begin_config_.sequential_channels ||
                                     begin_config_.dispatch_planar_rows)
         ? next_plane_index_ : 0;
-    if (config_.require_monotonic_rows &&
+    const bool monotonic_enforced =
+        config_.require_monotonic_rows && !begin_config_.disable_monotonic;
+    if (monotonic_enforced &&
         (meta.plane_index != expected_plane || meta.row_index != next_row_index_)) {
+        // CALIBRATION: monotonic failure diagnosis
+        printf("MOCK monotonic fail: meta(p=%u,r=%u) expect(p=%u,r=%u) rows_per_plane=%u planes=%u\n",
+               static_cast<unsigned>(meta.plane_index),
+               static_cast<unsigned>(meta.row_index),
+               static_cast<unsigned>(expected_plane),
+               static_cast<unsigned>(next_row_index_),
+               static_cast<unsigned>(begin_config_.rows_per_plane),
+               static_cast<unsigned>(begin_config_.plane_count));
         return fail_input_(Err::INVALID_ARGUMENT, meta.row_index);
     }
     if (config_.inject_paper_jam && stats_.rows_accepted == 0) {
@@ -298,7 +309,12 @@ Err MockRicohMh5440Hal::submitRaster(const uint8_t* data, size_t len,
         begin_config_.rows_per_plane != 0) {
         if (++next_row_index_ >= begin_config_.rows_per_plane) {
             next_row_index_ = 0;
-            ++next_plane_index_;
+            // Band-major(Band Streaming)提交在末平面后回绕到首平面继续
+            // 下一 band;顺序通道(plane-major 全页)不触发回绕(任务在末
+            // 平面结束)。回绕上限取 effective 平面数。
+            if (++next_plane_index_ >= begin_config_.plane_count) {
+                next_plane_index_ = 0;
+            }
         }
     } else {
         next_row_index_ = meta.row_index + 1;

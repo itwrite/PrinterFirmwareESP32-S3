@@ -30,6 +30,8 @@ struct PrintheadConfig {
     uint8_t pixel_bits = 0;
     uint32_t pixel_width = 0;
     RasterLayout raster_layout = RasterLayout::Unknown;
+    // Band Streaming 等自定义提交序模式:关闭 Mock 的行单调校验。
+    bool disable_monotonic = false;
     bool sequential_channels = false;
     bool dispatch_planar_rows = false;
     RasterChannel channel_order[4] = {RasterChannel::Black};

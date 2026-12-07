@@ -14,9 +14,9 @@
 namespace ijpd {
 
 struct RicohMh5440MockConfig {
-    uint32_t virtual_nozzles_per_channel = 2480;
+    uint32_t virtual_nozzles_per_channel = 1748;  // A5 width @300dpi
     uint8_t channel_count = 4;
-    uint32_t logical_width_px = 2480;
+    uint32_t logical_width_px = 1748;             // A5 width @300dpi
     uint32_t row_bytes = 0;  // 0 = logical_width_px * channel_count
 
     bool strict_head_geometry = true;

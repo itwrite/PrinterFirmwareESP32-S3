@@ -66,6 +66,8 @@ struct StartPrintParams {
     uint8_t channel_order_count = 0;
     RasterChannel channel_order[8] = {};
     bool cutter_after_finish = false;
+    // Band Streaming(任务书 §7):true 时启用启动阈值+水位背压+水位上报。
+    bool streaming = false;
     // 派生量（协议 §4.3）：
     //   nominal = ceil(total_bytes / total_packets)
     //   last    = total_bytes - nominal * (total_packets - 1)，恒在 [1, nominal]

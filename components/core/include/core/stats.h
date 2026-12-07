@@ -30,6 +30,7 @@ public:
         uint64_t bytes_printed = 0;
         uint32_t crc_errors = 0;
         uint32_t decode_errors = 0;
+        uint32_t buffer_rows = 0;  // Band Streaming 缓存水位(§7.6)
         size_t queue_watermark = 0;
         size_t queue_watermark_max = 0;
         uint32_t throughput_bps = 0;
