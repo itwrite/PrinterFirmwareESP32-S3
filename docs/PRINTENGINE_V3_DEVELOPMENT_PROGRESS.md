@@ -36,7 +36,9 @@
       App LZ4 压缩耗时日志、合成特征基准(tools/lz4_vs_raw_bench.py)、
       报告骨架 docs/PERFORMANCE_LZ4_VS_RAW.md(实机数据待填充)
 - [ ] Phase 5：运动协调(喷墨使能窗口抽象)——PKG-1 motion_core 剥离
-- [ ] Phase 6：PKG-6 pass_strategy(2 Pass 数据分配+合成验证)
+- [x] Phase 6 框架：PKG-6 pass_strategy(PassPlan 统一顺序通道/多 Pass 交织模型;
+      band 错位分配不重不漏;y_step=passes×band_rows 参数化公式;
+      host 测试 15 项全过。设备侧消费接入随 Phase 5 运动协调)
 - [ ] Phase 7：回归+性能报告
 - [ ] 文档修订：`docs/protocols/ijpd-data-tcp.md:128-129` 超时/缓冲值与代码对齐（60s/8KB）
 - [ ] 诊断 printf 清理判定（ricoh_mh5440_mock_hal monotonic fail 输出——保留为失败诊断）
