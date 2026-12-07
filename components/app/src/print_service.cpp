@@ -538,6 +538,11 @@ bool PrintService::serialize_event_(const PrintPipeline::Event& ev, char* buf,
             if (!w.kv_i64("duration_ms", static_cast<int64_t>(ev.duration_ms))) return false;
             // 图片指纹:App 侧对发送载荷算同源 CRC32 比对,证明端到端一致
             if (!w.kv_i64("decoded_bytes", static_cast<int64_t>(fp_bytes_))) return false;
+            // Phase 4 性能:LZ4 解压累计(仅 streaming+LZ4 任务非零)
+            if (!w.kv_i64("decompress_ms",
+                          static_cast<int64_t>(decompress_us_ / 1000))) return false;
+            if (!w.kv_i64("decompress_calls",
+                          static_cast<int64_t>(decompress_calls_))) return false;
             if (!w.kv_i64("decoded_crc32",
                           static_cast<int64_t>(crc32_final(fp_state_)))) {
                 return false;
@@ -1263,9 +1268,12 @@ void PrintService::bfp_frame_cb_(void* user, const BinFrameParser::Frame& f) noe
     if (self->buf_cfg_.compression == Compression::Lz4Block &&
         f.compressed_len < f.uncompressed_len) {
         uint8_t* dst = self->mem_->comp[1];
+        const int64_t dec_t0 = esp_timer_get_time();
         const int n = lz4_block_decompress(f.payload, f.compressed_len, dst,
                                            cfg::COMPRESSED_BUF_SIZE,
                                            f.uncompressed_len);
+        self->decompress_us_ += static_cast<uint64_t>(esp_timer_get_time() - dec_t0);
+        self->decompress_calls_ += 1;
         if (n != static_cast<int>(f.uncompressed_len)) {
             IJPD_LOGE(kTag, "buffered: lz4 fail (%d != %u)", n,
                       static_cast<unsigned>(f.uncompressed_len));

@@ -203,6 +203,8 @@ private:
     volatile bool buf_paused_ = false;   // pause_print:暂停消费与运动(缓存续收)
     uint32_t last_flow_window_rows_ = 0xFFFFFFFF;  // flow_window 变化检测
     uint32_t starved_log_ms_ = 0;                  // 断流告警节流
+    uint64_t decompress_us_ = 0;                   // Band Streaming LZ4 解压累计耗时
+    uint32_t decompress_calls_ = 0;                // 解压调用次数
     // 动态打印区宽(um,App 按纸型在安全区内选定,start_print 运行时设置)。
     uint32_t x_travel_um_ = 148000;
     bool buf_streaming_ = false;   // start_print streaming=true 时启用

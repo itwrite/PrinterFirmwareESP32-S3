@@ -32,7 +32,9 @@
 ## 待处理
 - [ ] 转换后自动重连（iOS 高负载踢无外网 SoftAP 的缓解）
 - [ ] Phase 3：显式流控窗口/Segment ACK/重传/断流恢复/暂停恢复（协议 v2 消息）
-- [ ] Phase 4：LZ4 与 RAW 对比测试报告
+- [x] Phase 4：LZ4/RAW 对比——固件解压计时埋点(decompress_ms 事件字段)、
+      App LZ4 压缩耗时日志、合成特征基准(tools/lz4_vs_raw_bench.py)、
+      报告骨架 docs/PERFORMANCE_LZ4_VS_RAW.md(实机数据待填充)
 - [ ] Phase 5：运动协调(喷墨使能窗口抽象)——PKG-1 motion_core 剥离
 - [ ] Phase 6：PKG-6 pass_strategy(2 Pass 数据分配+合成验证)
 - [ ] Phase 7：回归+性能报告
