@@ -53,6 +53,9 @@ bool write_printhead_section(JsonWriter& w, const PrintProfile* pf) noexcept {
         if (!w.kv_i64("bytes_per_row_max", pf->bytes_per_row_max)) return false;
         if (!w.kv_i64("print_height_px", pf->print_height_px)) return false;
         if (!w.kv_i64("band_rows", pf->band_rows)) return false;
+        // 设备安全区(机械行程硬限-裕量):App 纸型/打印区不得超出。
+        if (!w.kv_i64("max_print_width_um", 195000)) return false;
+        if (!w.kv_i64("max_print_height_um", 255000)) return false;
         if (!w.kv_i64("bits_per_channel", pf->bits_per_channel())) return false;
         if (!w.kv_i64("channel_count", pf->channel_count)) return false;
         if (!w.kv_cstr("raster_layout", pf->raster_layout == RasterLayout::Interleaved

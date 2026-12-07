@@ -17,7 +17,7 @@ using namespace ijpd;
 
 namespace {
 
-constexpr size_t kWidthPixels = 2480;
+constexpr size_t kWidthPixels = 1748;
 constexpr size_t kChannels = 4;
 constexpr size_t kBytesPerRow = kWidthPixels * kChannels;
 constexpr size_t kRows = 2;

@@ -153,8 +153,9 @@ int main() {
         CHECK_EQ(planar_hal.stats().nonzero_pixels[1], 4u);
         CHECK_EQ(planar_hal.stats().nonzero_pixels[2], 4u);
         CHECK_EQ(planar_hal.stats().nonzero_pixels[3], 4u);
-        CHECK_TRUE(planar_hal.submitRaster(c_rows, 1, RasterMeta{0, 0}) ==
-                   Err::INVALID_ARGUMENT);
+        // Band-major(Band Streaming)平面回绕:4 平面打完后下一轮 band
+        // 的首平面行被接受(不再越界拒绝)。
+        CHECK_TRUE(planar_hal.submitRaster(c_rows, 1, RasterMeta{0, 0}) == Err::OK);
     }
 
     // Input contract: short rows and non-monotonic row indices are rejected.

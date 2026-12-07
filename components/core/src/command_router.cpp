@@ -427,11 +427,9 @@ Err CommandRouter::finalize_start_print(StartPrintParams* p,
                 *msg = "bytes_per_row is below the printer's minimum";
                 return Err::INVALID_ARGUMENT;
             }
-            const uint32_t expected_bpr = profile->expected_bytes_per_row();
-            if (expected_bpr == 0 || p->bytes_per_row != expected_bpr) {
-                *msg = "bytes_per_row does not match the print-head profile raster format";
-                return Err::INVALID_ARGUMENT;
-            }
+            // 动态打印区(§4.4):行宽 ≤ 喷头满宽即合法(子集宽度=部分喷嘴
+            // 出墨)。严格等于满宽的旧校验会拒绝窄纸型(如 6寸 151B < 219B)。
+            // 数据自洽性(bytes_per_row × total_rows == total_bytes)已校验。
             if (profile->print_height_px != 0 && profile->channel_count != 0) {
                 const uint32_t rows_per_channel = profile->raster_layout == RasterLayout::Planar
                     ? p->total_rows / profile->channel_count : p->total_rows;
@@ -674,6 +672,12 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
                 parser_.as_bool(h, &p.streaming) != Err::OK) {
                 return internal_fail(env, resp, resp_cap, resp_len);
             }
+            h = parser_.find(env.data, "print_width_um");
+            if (h != JsonParser::kNone &&
+                parser_.as_i64(h, &v) != Err::OK) {
+                return internal_fail(env, resp, resp_cap, resp_len);
+            }
+            p.print_width_um = v > 0 ? static_cast<uint32_t>(v) : 0;
             h = parser_.find(env.data, "mode");
             if (h == JsonParser::kNone || parser_.str_equals(h, "raster", 6)) {
                 p.mode = StartPrintMode::Raster;

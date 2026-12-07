@@ -93,9 +93,9 @@ int main() {
                        &p, &profiles::kInkjet6in, &msg) == Err::OK);
 
         StartPrintParams ricoh = p;
-        ricoh.bytes_per_row = 310;
+        ricoh.bytes_per_row = 219;
         ricoh.total_rows = 4 * 8;
-        ricoh.total_bytes_uncompressed = 310 * 4 * 8;
+        ricoh.total_bytes_uncompressed = 219 * 4 * 8;
         ricoh.pixel_bits = 1;
         ricoh.image_planes = 4;
         ricoh.channel_order_count = 4;
@@ -111,8 +111,8 @@ int main() {
         CHECK_TRUE(profiles::kRicohMh5440Mock.validate() == Err::OK);
         CHECK_TRUE(CommandRouter::finalize_start_print(
                        &ricoh, &profiles::kRicohMh5440Mock, &msg) == Err::OK);
-        CHECK_EQ(profiles::kRicohMh5440Mock.print_width_px, 2480u);
-        CHECK_EQ(profiles::kRicohMh5440Mock.effective_bpr_max(0), 310u);
+        CHECK_EQ(profiles::kRicohMh5440Mock.print_width_px, 1748u);
+        CHECK_EQ(profiles::kRicohMh5440Mock.effective_bpr_max(0), 219u);
 
         // escpos 模式：热敏支持，喷墨拒绝
         p.mode = StartPrintMode::EscPos;

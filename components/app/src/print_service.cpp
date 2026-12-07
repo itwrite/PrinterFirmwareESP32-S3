@@ -183,7 +183,7 @@ Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
     // 任务书 §4.2 第一阶段单向扫描:恒定左→右有效打印,到右端后以回程
     // 速度空程返回左端(不提交任何行),再由调用方 Y 步进。这消除了蛇形
     // 终点侧不确定性,每个任务/每 band 的起始侧恒为左端 0。
-    const uint32_t x_steps = IJPD_X_PRINT_TRAVEL_MM * kMockStepsPerMm;
+    const uint32_t x_steps = x_travel_um_ * kMockStepsPerMm / 1000u;
     constexpr bool kScanDirectionHigh = true;  // 单向:恒左→右
     const int64_t scan_started_us = esp_timer_get_time();
     Err result = stepper_hal_->move_for_print(
@@ -278,7 +278,7 @@ void PrintService::streaming_print_step_() noexcept {
     if (buf_cancel_) return;
 
     // X 单向扫描 + 空程返回(§4.2)
-    const uint32_t x_steps = IJPD_X_PRINT_TRAVEL_MM * kMockStepsPerMm;
+    const uint32_t x_steps = x_travel_um_ * kMockStepsPerMm / 1000u;
     const int64_t scan_started_us = esp_timer_get_time();
     Err result = stepper_hal_->move_for_print(
         StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz, true,
@@ -745,6 +745,24 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         self->scan_direction_high_ = true;
         // Band Streaming 水位参数:2 band 启动阈值,6 band 高水位背压。
         self->buf_streaming_ = p.streaming;
+        // 动态打印区(§4.4):App 按纸型/图片在安全区(195×255mm)内选定,
+        // X 行程随之运行时确定;超安全区拒绝(机械防护)。
+        constexpr uint32_t kSafeWidthUm = 195000u;
+        constexpr uint32_t kSafeHeightRows = 3011u;  // 255mm @300dpi
+        if (p.print_width_um > kSafeWidthUm) {
+            IJPD_LOGW(kTag, "print_width_um=%u exceeds safe area %u",
+                      static_cast<unsigned>(p.print_width_um),
+                      static_cast<unsigned>(kSafeWidthUm));
+            return Err::INVALID_ARGUMENT;
+        }
+        if (p.total_rows > kSafeHeightRows * d_planes) {
+            IJPD_LOGW(kTag, "total_rows=%u exceeds safe area rows=%u",
+                      static_cast<unsigned>(p.total_rows),
+                      static_cast<unsigned>(kSafeHeightRows * d_planes));
+            return Err::INVALID_ARGUMENT;
+        }
+        self->x_travel_um_ = p.print_width_um != 0 ? p.print_width_um
+                                                   : kSafeWidthUm;
         self->buf_started_ = !p.streaming;  // 非流式沿用旧行为(到位即打)
         self->buf_flow_.configure(kMockPrintheadRows, /*start_bands*/ 2,
                                   /*high_bands*/ 6);

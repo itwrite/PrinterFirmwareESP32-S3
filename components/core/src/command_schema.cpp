@@ -104,6 +104,8 @@ constexpr ParamSpec kStartPrintParams[] = {
            false, false),
     p_bool("streaming", "Band Streaming", "流式打印:启动阈值+缓存水位背压+水位上报",
            false, false),
+    p_int("print_width_um", "打印区宽度", "本次打印区宽(微米,App 按纸型在设备安全区内选定;0/缺省=默认宽)",
+          false, 1, 195000, "um"),
 };
 
 constexpr ParamSpec kCancelPrintParams[] = {

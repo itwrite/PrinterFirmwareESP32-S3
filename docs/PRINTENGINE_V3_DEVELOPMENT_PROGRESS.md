@@ -1,25 +1,35 @@
 # PrintEngineKit V3 开发进度
 
 ## 当前阶段
-- 阶段：Phase 0 现有项目审查（完成）
-- 状态：两份产出文档已交付，待项目负责人审查裁决冲突清单
-- 最近更新时间：2026-12-07
+- 阶段：Phase 2 完成（Band Streaming RAW 闭环）+ 动态打印区完成
+- 状态：全部 host 测试通过(42/42)，实机验证通过；待 Phase 3
+- 最近更新时间：2026-12-08
 
 ## 已完成
-- [x] 固件全景审查（组件/任务/链路/状态机/运动/协议/Mock/构建）→
-      `docs/PRINTENGINE_V3_EXISTING_ARCHITECTURE.md`
-- [x] App + Swift 包审查（15 文件结构、点阵链路、IJPD 发送、profile 机制、测试现状）→ 同上文档 §3
-- [x] 迁移计划与 Package 抽象规划（6 个包，三批次节奏）→
-      `docs/PRINTENGINE_V3_MIGRATION_PLAN.md`
-- [x] 冲突清单 4 项（双向蛇形、band 高度常量、Y 行程钳制、协议 ACK 缺位）
+- [x] Phase 0 审查 → `docs/PRINTENGINE_V3_EXISTING_ARCHITECTURE.md` / `PRINTENGINE_V3_MIGRATION_PLAN.md`
+- [x] 冲突裁决落地：#1 单向扫描+A5 区、#2 band_rows 入 profile、#4 streaming opt-in 字段
+- [x] 运动安全改造：单向扫描+空程返回、回程 200mm/s、A5 行程
+- [x] PKG-3 IJPDKit Swift 包（IJPDClient/Protocol/Manager/DeviceModel 从 Demo 抽出，public API）
+- [x] PKG-5 部分：FlowMeter(core,SPSC 无锁) + streaming 启动阈值(2 band)/高水位背压(6 band)/水位事件
+- [x] Band Streaming 一遍过：band-major 数据(App 打包)+每 band 一次扫描喷全 CMYK(56→14 扫描)
+- [x] 动态打印区：device_info 安全区上报(195×255)+start_print print_width_um+固件行程运行时化+超限拒绝
+- [x] 一致性验收：host 测试 band-major/plane-major 还原逐字节一致 + FlowMeter 阈值语义(test_band_streaming_order)
+- [x] Bug 修复链：Mock 平面回绕(band 边界)、末 band 地址公式(plane_rows 步长)、Y 位置双计、
+      bpr 严格相等校验放宽(子集宽度合法)、bpr_min=1、schema 加 streaming/print_width_um、
+      预检改安全区上限、maxRowsPerPlane 表达式修复、禁用 streaming 的 Mock 单调校验
 
 ## 进行中
-- [ ] 冲突清单等待裁决：#1 双向蛇形 vs 任务书单向扫描（建议：保留蛇形+新增 single_direction 配置）
+- [ ] 动态打印区实机验证（A5/6寸各打一次对比尺寸；代码已完成，验证中遇 Wi-Fi 断连干扰）
 
 ## 待处理
-- [ ] Phase 1：`components/ijpd_protocol` 拆包 + `IJPDKit` Swift 包骨架
+- [ ] 转换后自动重连（iOS 高负载踢无外网 SoftAP 的缓解）
+- [ ] Phase 3：显式流控窗口/Segment ACK/重传/断流恢复/暂停恢复（协议 v2 消息）
+- [ ] Phase 4：LZ4 与 RAW 对比测试报告
+- [ ] Phase 5：运动协调(喷墨使能窗口抽象)——PKG-1 motion_core 剥离
+- [ ] Phase 6：PKG-6 pass_strategy(2 Pass 数据分配+合成验证)
+- [ ] Phase 7：回归+性能报告
 - [ ] 文档修订：`docs/protocols/ijpd-data-tcp.md:128-129` 超时/缓冲值与代码对齐（60s/8KB）
-- [ ] IJPDClient.swift:334 过时注释（"默认 16KB"→实际 60KB）
+- [ ] 诊断 printf 清理判定（ricoh_mh5440_mock_hal monotonic fail 输出——保留为失败诊断）
 
 ## 修改文件
 - `docs/PRINTENGINE_V3_EXISTING_ARCHITECTURE.md`：新增

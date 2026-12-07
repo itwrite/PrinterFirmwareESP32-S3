@@ -197,6 +197,8 @@ private:
     volatile bool buf_cancel_ = false;
     // Band Streaming 水位计量(任务书 §7.3/§7.6):启动阈值+高水位背压+水位上报。
     FlowMeter buf_flow_;
+    // 动态打印区宽(um,App 按纸型在安全区内选定,start_print 运行时设置)。
+    uint32_t x_travel_um_ = 148000;
     bool buf_streaming_ = false;   // start_print streaming=true 时启用
     bool buf_started_ = false;     // 已过启动阈值,开始消费
     // 蛇形扫描的运行方向:每次成功扫描翻转,任务开始时重置为初始方向。
