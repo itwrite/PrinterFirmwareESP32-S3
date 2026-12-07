@@ -78,6 +78,8 @@ public:
     static Err ble_data_packet(void* user, const uint8_t* data, size_t len) noexcept;
     static Err hook_cancel_print(void* user, const CancelPrintParams& p,
                                  JsonWriter& w) noexcept;
+    static Err hook_pause_print(void* user, JsonWriter& w) noexcept;
+    static Err hook_resume_print(void* user, JsonWriter& w) noexcept;
     static Err hook_print_status(void* user, JsonWriter& w) noexcept;
     static Err hook_feed_paper(void* user, const FeedPaperParams& p,
                                JsonWriter& w) noexcept;
@@ -91,6 +93,7 @@ private:
     static Err os_print_row(void* user, const uint8_t* row, size_t len,
                             uint32_t row_index) noexcept;
     static void os_on_event(void* user, const PrintPipeline::Event& ev) noexcept;
+    void emit_flow_window_() noexcept;   // 接收窗口变化时上报(节流)
     static void mock_delay(void* user, uint32_t ms) noexcept;
     static void os_on_hello(void* user) noexcept;
     static void os_on_packet(void* user, uint16_t packet_index) noexcept;
@@ -197,6 +200,9 @@ private:
     volatile bool buf_cancel_ = false;
     // Band Streaming 水位计量(任务书 §7.3/§7.6):启动阈值+高水位背压+水位上报。
     FlowMeter buf_flow_;
+    volatile bool buf_paused_ = false;   // pause_print:暂停消费与运动(缓存续收)
+    uint32_t last_flow_window_rows_ = 0xFFFFFFFF;  // flow_window 变化检测
+    uint32_t starved_log_ms_ = 0;                  // 断流告警节流
     // 动态打印区宽(um,App 按纸型在安全区内选定,start_print 运行时设置)。
     uint32_t x_travel_um_ = 148000;
     bool buf_streaming_ = false;   // start_print streaming=true 时启用

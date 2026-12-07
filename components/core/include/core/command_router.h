@@ -118,6 +118,8 @@ public:
         Err (*start_provisioning)(void* user, JsonWriter& w) = nullptr;
         Err (*start_print)(void* user, const StartPrintParams& p, JsonWriter& w) = nullptr;
         Err (*cancel_print)(void* user, const CancelPrintParams& p, JsonWriter& w) = nullptr;
+        Err (*pause_print)(void* user, JsonWriter& w) = nullptr;
+        Err (*resume_print)(void* user, JsonWriter& w) = nullptr;
         Err (*get_print_status)(void* user, JsonWriter& w) = nullptr;
         Err (*feed_paper)(void* user, const FeedPaperParams& p, JsonWriter& w) = nullptr;
         Err (*stepper_hw_test)(void* user, const StepperTestParams& p, JsonWriter& w) = nullptr;

@@ -230,6 +230,11 @@ Err PrintService::move_print_scan_block_(const RasterMeta& first_row,
 // 一次 X 扫描(一遍过),整页 = bands 次扫描,替代顺序通道的 planes 倍扫描。
 // 全局行序: row = band*band_rows_total + plane*band_rows + row_in_plane
 void PrintService::streaming_print_step_() noexcept {
+    // 暂停(§7.7):消费与运动停,接收继续(高水位背压自然截止)。
+    while (buf_paused_ && !buf_cancel_) {
+        emit_flow_window_();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
     const uint32_t planes = raster_channel_count_ > 0 ? raster_channel_count_ : 1;
     const uint32_t band_rows = kMockPrintheadRows;
     const uint32_t band_rows_total = band_rows * planes;
@@ -241,8 +246,32 @@ void PrintService::streaming_print_step_() noexcept {
     if (rows_in_band > band_rows_total) rows_in_band = band_rows_total;
     const uint32_t plane_rows = rows_in_band / planes;  // 末 band 各平面等长
 
-    // 本 band 全通道数据齐才执行扫描(§7.7:数据不足不喷墨)
-    if (buf_rows_stored_ - band_start < rows_in_band) return;
+    // 本 band 全通道数据齐才执行扫描(§7.7:数据不足不喷墨)。
+    // 数据齐即发 BandBuffered 确认(§9.5 传输确认,区别于消费进度)。
+    if (buf_rows_stored_ - band_start >= rows_in_band) {
+        PrintPipeline::Event ack_ev{};
+        ack_ev.kind = PrintPipeline::Event::Kind::BandBuffered;
+        ack_ev.stats.packets_received = buf_pkts_;
+        ack_ev.stats.buffer_rows = buf_flow_.watermark();
+        ack_ev.duration_ms = band_index;
+        enqueue_event_(ack_ev);
+    } else {
+        // 断流告警(§7.7):水位枯竭+接收停滞 >5s,30s 节流一次;
+        // 行为保持安全等待(不扫描不提交),60s idle timeout 兜底。
+        const uint32_t now = static_cast<uint32_t>(task_layout::now_ms());
+        const uint32_t since_rx = now - last_rx_ms_;
+        if (buf_receiving_ && buf_flow_.watermark() == 0 &&
+            since_rx > 5000u && now - starved_log_ms_ > 30000u) {
+            starved_log_ms_ = now;
+            PrintPipeline::Event ev{};
+            ev.kind = PrintPipeline::Event::Kind::BufferStarved;
+            ev.stats.buffer_rows = 0;
+            enqueue_event_(ev);
+            IJPD_LOGW(kTag, "buffer starved: waiting data (%ums idle)",
+                      static_cast<unsigned>(since_rx));
+        }
+        return;  // 数据不足:安全等待(不扫描不提交)
+    }
 
     const uint32_t bpr =
         static_cast<uint32_t>(buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
@@ -316,6 +345,7 @@ void PrintService::streaming_print_step_() noexcept {
     ev.stats.bytes_printed = buf_rows_printed_ * bpr;
     ev.stats.buffer_rows = buf_flow_.watermark();
     enqueue_event_(ev);
+    emit_flow_window_();
 
     if (band_index + 1 >= bands_total) {
         // 整页完成:X 已在左端 0,Y 回页首,并发归位后结束。
@@ -456,7 +486,30 @@ bool PrintService::serialize_event_(const PrintPipeline::Event& ev, char* buf,
     JsonWriter w(buf, cap);
     if (!w.begin_object()) return false;
     if (!w.kv_cstr("msg_id", msg_id)) return false;
-    const bool terminal_ev = ev.kind != PrintPipeline::Event::Kind::Progress;
+    // 事件名:通知类(FlowWindow/BandBuffered/BufferStarved)独立事件名,
+    // 其余维持 print_progress/print_finished 二分。
+    const char* event_name = nullptr;
+    switch (ev.kind) {
+        case PrintPipeline::Event::Kind::FlowWindow:    event_name = "flow_window"; break;
+        case PrintPipeline::Event::Kind::BandBuffered:  event_name = "band_buffered"; break;
+        case PrintPipeline::Event::Kind::BufferStarved: event_name = "buffer_starved"; break;
+        default: break;
+    }
+    const bool terminal_ev = event_name == nullptr &&
+        ev.kind != PrintPipeline::Event::Kind::Progress;
+    if (event_name != nullptr) {
+        // 通知类事件:轻量 JSON(event + job_id + buffer_rows)
+        if (!w.kv_cstr("cmd", event_name)) return false;
+        if (!w.key("data") || !w.begin_object()) return false;
+        if (!w.kv_cstr("job_id", job_id_)) return false;
+        if (!w.kv_i64("buffer_rows", ev.stats.buffer_rows)) return false;
+        if (!w.kv_i64("band_index", static_cast<int64_t>(ev.duration_ms))) return false;
+        if (!w.kv_bool("can_receive", ev.stats.queue_watermark != 0)) return false;
+        if (!w.end_object()) return false;
+        if (!w.end_object()) return false;
+        *len = w.length();
+        return true;
+    }
     if (!w.kv_cstr("cmd", terminal_ev ? "print_finished" : "print_progress")) return false;
     if (!w.key("data") || !w.begin_object()) return false;
 
@@ -481,7 +534,7 @@ bool PrintService::serialize_event_(const PrintPipeline::Event& ev, char* buf,
         if (!w.kv_i64("packets_decoded", s.packets_decoded)) return false;
         if (terminal_ev) {
             if (!w.kv_i64("bytes_printed", s.bytes_printed)) return false;
-        if (!w.kv_i64("buffer_rows", s.buffer_rows)) return false;
+            if (!w.kv_i64("buffer_rows", s.buffer_rows)) return false;
             if (!w.kv_i64("duration_ms", static_cast<int64_t>(ev.duration_ms))) return false;
             // 图片指纹:App 侧对发送载荷算同源 CRC32 比对,证明端到端一致
             if (!w.kv_i64("decoded_bytes", static_cast<int64_t>(fp_bytes_))) return false;
@@ -1029,6 +1082,42 @@ void PrintService::finish_raw_(PrintPipeline::Event::Kind kind, Err code) noexce
     IJPD_LOGI(kTag, "raw escpos terminal: kind=%d code=%s bytes=%llu",
               static_cast<int>(kind), err_name(code),
               static_cast<unsigned long long>(raw_bytes_));
+}
+
+// ---- Band Streaming 暂停/恢复(§7.7):消费与运动停,接收继续 ----
+Err PrintService::hook_pause_print(void* user, JsonWriter& w) noexcept {
+    auto* self = static_cast<PrintService*>(user);
+    (void)w;
+    if (!self->buffered_ || !self->buf_streaming_) return Err::UNSUPPORTED;
+    if (self->buf_cancel_ || !self->buf_printing_) return Err::NO_ACTIVE_JOB;
+    self->buf_paused_ = true;
+    IJPD_LOGI(kTag, "streaming paused");
+    return Err::OK;
+}
+
+Err PrintService::hook_resume_print(void* user, JsonWriter& w) noexcept {
+    auto* self = static_cast<PrintService*>(user);
+    (void)w;
+    if (!self->buffered_ || !self->buf_streaming_) return Err::UNSUPPORTED;
+    if (!self->buf_paused_) return Err::NO_ACTIVE_JOB;
+    // 恢复一致性(§7.7.6):consumed<=produced 恒成立,断点 band 续打
+    // (streaming_print_step_ 按 buf_rows_printed_ 定位)。
+    self->buf_paused_ = false;
+    IJPD_LOGI(kTag, "streaming resumed: watermark=%u", static_cast<unsigned>(self->buf_flow_.watermark()));
+    return Err::OK;
+}
+
+// 接收窗口上报(§7.6):水位变化才发(变化检测节流)。
+void PrintService::emit_flow_window_() noexcept {
+    if (!buffered_ || !buf_streaming_) return;
+    const uint32_t wm = buf_flow_.watermark();
+    if (wm == last_flow_window_rows_) return;
+    last_flow_window_rows_ = wm;
+    PrintPipeline::Event ev{};
+    ev.kind = PrintPipeline::Event::Kind::FlowWindow;
+    ev.stats.buffer_rows = wm;
+    ev.stats.queue_watermark = buf_flow_.should_read() ? 1u : 0u;  // 非 0=可继续接收
+    enqueue_event_(ev);
 }
 
 Err PrintService::hook_cancel_print(void* user, const CancelPrintParams& p,

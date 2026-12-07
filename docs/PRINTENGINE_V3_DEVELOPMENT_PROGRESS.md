@@ -1,8 +1,8 @@
 # PrintEngineKit V3 开发进度
 
 ## 当前阶段
-- 阶段：Phase 2 完成（Band Streaming RAW 闭环）+ 动态打印区完成
-- 状态：全部 host 测试通过(42/42)，实机验证通过；待 Phase 3
+- 阶段：Phase 3 完成（流控/确认/暂停恢复/断流可观测）+ 动态打印区完成
+- 状态：两端编译通过；固件已烧录；暂停/恢复实机验证待 USB 稳定窗口
 - 最近更新时间：2026-12-08
 
 ## 已完成
@@ -17,6 +17,14 @@
 - [x] Bug 修复链：Mock 平面回绕(band 边界)、末 band 地址公式(plane_rows 步长)、Y 位置双计、
       bpr 严格相等校验放宽(子集宽度合法)、bpr_min=1、schema 加 streaming/print_width_um、
       预检改安全区上限、maxRowsPerPlane 表达式修复、禁用 streaming 的 Mock 单调校验
+- [x] Phase 3：Event::Kind 扩展(FlowWindow/BandBuffered/BufferStarved) + 序列化；
+      pause_print/resume_print 命令(schema/Hooks/router 分发/print_service 实现/
+      printer_app 注册)；断流告警(5s 停滞+30s 节流)；恢复一致性说明
+- [x] App：pausePrint/resumePrint + flow_window/band_buffered/buffer_starved 事件解析
+      (isPaused/bufferStarved/bufferRowsPublished 发布) + 打印页暂停/恢复按钮
+- [x] App：断线自动重连(意外断连一次重试；主动 disconnect 不触发)
+- [x] 协议文档：ijpd-control.md 加 pause/resume/Band Streaming 通知事件章节；
+      ijpd-data-tcp.md 过时值修正(60s/8192B)
 
 ## 进行中
 - [ ] 动态打印区实机验证（A5/6寸各打一次对比尺寸；代码已完成，验证中遇 Wi-Fi 断连干扰）

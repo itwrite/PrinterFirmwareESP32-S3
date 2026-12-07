@@ -35,6 +35,8 @@ namespace ijpd {
 
 class PrinterApp {
 public:
+    static Err hook_pause_print(void* user, JsonWriter& w) noexcept;
+    static Err hook_resume_print(void* user, JsonWriter& w) noexcept;
     static PrinterApp& instance() noexcept;  // 单例（app_main 静态持有）
 
     Err start() noexcept;

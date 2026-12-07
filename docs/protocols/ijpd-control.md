@@ -302,6 +302,28 @@ MQTT transport 的响应状态为 `waiting_mqtt_chunks`，并额外返回
 成功响应通常是 `status:"cancelling"`。最终结果通过后续 `print_finished` 事件
 报告，不要把该响应当作已完成。
 
+
+### pause_print
+
+暂停当前 Band Streaming 任务。仅 `streaming:true` 的任务可用。
+
+```json
+→ {"msg_id":"m-12","cmd":"pause_print"}
+← {"msg_id":"m-12","cmd":"pause_print","ok":true}
+```
+
+暂停后：X/Y 运动停止、无喷墨；数据通道继续接收（缓存未满前）。
+恢复用 `resume_print`，从暂停时的 band 断点继续。
+
+### resume_print
+
+恢复暂停的任务，从断点 band 继续打印（一致性：消费计数自洽校验）。
+
+```json
+→ {"msg_id":"m-13","cmd":"resume_print"}
+← {"msg_id":"m-13","cmd":"resume_print","ok":true}
+```
+
 ### 5.5 `get_print_status`
 
 无参数。返回当前或最近任务：
@@ -345,6 +367,23 @@ MQTT transport 的响应状态为 `waiting_mqtt_chunks`，并额外返回
 
 无参数。当前默认 RICOH Mock 没有切纸能力，`supported` 为 `false`，调用返回
 `UNSUPPORTED`。
+
+## 6a. Band Streaming 通知事件（streaming 任务）
+
+仅 `streaming:true` 任务产生，广播到全部控制接收端：
+
+```json
+{"msg_id":"evt-01","cmd":"flow_window","data":{"job_id":"...","buffer_rows":640,"can_receive":true}}
+{"msg_id":"evt-02","cmd":"band_buffered","data":{"job_id":"...","band_index":3,"buffer_rows":720}}
+{"msg_id":"evt-03","cmd":"buffer_starved","data":{"job_id":"...","buffer_rows":0}}
+```
+
+- `flow_window`：缓存水位变化时上报。`can_receive=false` 表示达到高水位，
+  App 应暂停发送；恢复 true 后继续（显式流控 §7.6）。
+- `band_buffered`：某 band 全通道数据已落缓存（传输确认，§9.5）；
+  `band_index` 为 band 序号。
+- `buffer_starved`：断流告警（水位 0 且接收停滞 >5s），30s 节流；
+  行为保持安全等待（不扫描不喷墨），60s 空闲超时兜底。
 
 ## 6. 打印事件
 

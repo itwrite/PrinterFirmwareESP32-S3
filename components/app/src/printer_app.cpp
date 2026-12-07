@@ -75,6 +75,14 @@ Err PrinterApp::hook_start_print(void*, const StartPrintParams& p, JsonWriter& w
     return PrintService::hook_start_print(&PrintService::instance(), p, w);
 }
 
+Err PrinterApp::hook_pause_print(void* user, JsonWriter& w) noexcept {
+    return PrintService::hook_pause_print(&PrintService::instance(), w);
+}
+
+Err PrinterApp::hook_resume_print(void* user, JsonWriter& w) noexcept {
+    return PrintService::hook_resume_print(&PrintService::instance(), w);
+}
+
 Err PrinterApp::hook_cancel_print(void*, const CancelPrintParams& p, JsonWriter& w) noexcept {
     return PrintService::hook_cancel_print(&PrintService::instance(), p, w);
 }
@@ -469,6 +477,8 @@ Err PrinterApp::start() noexcept {
     hooks.get_print_status = hook_print_status;
     hooks.start_print = hook_start_print;
     hooks.cancel_print = hook_cancel_print;
+    hooks.pause_print = hook_pause_print;
+    hooks.resume_print = hook_resume_print;
     hooks.feed_paper = hook_feed_paper;
     hooks.stepper_hw_test = hook_stepper_hw_test;
     hooks.configure_wifi = hook_configure_wifi;

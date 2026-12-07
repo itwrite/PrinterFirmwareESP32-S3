@@ -89,6 +89,23 @@ Err emit_success(char* resp, size_t cap, size_t* resp_len,
                       Err::INTERNAL_ERROR, kOverflowMsg);
 }
 
+Err emit_success_plain(char* resp, size_t cap, size_t* resp_len,
+                       const char* msg_id, size_t msg_id_len,
+                       const char* cmd, size_t cmd_len,
+                       Err (*hook)(void*, JsonWriter&), void* user) noexcept {
+    struct Adapter {
+        Err (*hook)(void*, JsonWriter&);
+        void* user;
+        static Err call(void* self_, JsonWriter& w) noexcept {
+            auto* self = static_cast<Adapter*>(self_);
+            return self->hook(self->user, w);
+        }
+    };
+    Adapter ad{hook, user};
+    return emit_success(resp, cap, resp_len, msg_id, msg_id_len, cmd, cmd_len,
+                        &Adapter::call, &ad);
+}
+
 template <typename P>
 Err emit_success_typed(char* resp, size_t cap, size_t* resp_len,
                        const char* msg_id, size_t msg_id_len,
@@ -814,6 +831,25 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
                                   hooks_.user);
     }
 
+    // ---- pause_print / resume_print(Band Streaming §7.7) ----
+    if (cmd_is(spec, "pause_print")) {
+        if (hooks_.pause_print == nullptr) {
+            set_msg_raw("handler not installed");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::UNSUPPORTED, err_msg_);
+        }
+        return emit_success_plain(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                                  env.cmd, env.cmd_len, hooks_.pause_print, hooks_.user);
+    }
+    if (cmd_is(spec, "resume_print")) {
+        if (hooks_.resume_print == nullptr) {
+            set_msg_raw("handler not installed");
+            return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                              env.cmd, env.cmd_len, Err::UNSUPPORTED, err_msg_);
+        }
+        return emit_success_plain(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len,
+                                  env.cmd, env.cmd_len, hooks_.resume_print, hooks_.user);
+    }
     // ---- cancel_print ----
     if (cmd_is(spec, "cancel_print")) {
         CancelPrintParams p{false, {0}};

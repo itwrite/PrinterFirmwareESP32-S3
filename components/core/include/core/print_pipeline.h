@@ -69,7 +69,13 @@ public:
 
     // ---- 事件（report 路径；print 线程之外的序列化由宿主完成） ----
     struct Event {
-        enum class Kind : uint8_t { Progress, Completed, DoneWithWarning, Cancelled, Failed };
+        enum class Kind : uint8_t {
+            Progress, Completed, DoneWithWarning, Cancelled, Failed,
+            // ---- Band Streaming 通知类事件(§7.6/§9.5,不进状态机) ----
+            FlowWindow,     // 接收窗口变化:stats.buffer_rows/queue_watermark=窗口行
+            BandBuffered,   // band 数据落缓存确认(传输确认,区别于消费)
+            BufferStarved,  // 断流告警:水位 0 且接收停滞
+        };
         Kind kind = Kind::Progress;
         Err code = Err::OK;  // Failed 携带致命码
         uint32_t generation = 0;
