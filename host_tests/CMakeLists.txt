@@ -139,6 +139,13 @@ ijpd_add_app_test(test_middleware)
 ijpd_add_printer_hal_test(test_ricoh_mh5440_mock_hal)
 ijpd_add_printer_hal_test(repro_band_streaming_mono)
 ijpd_add_printer_hal_test(test_band_streaming_order)
+add_library(ijpd_pass_strategy
+    ${CMAKE_CURRENT_SOURCE_DIR}/../components/pass_strategy/src/pass_strategy.cpp)
+target_include_directories(ijpd_pass_strategy PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../components/pass_strategy/include)
+add_executable(test_pass_strategy test_pass_strategy.cpp)
+target_link_libraries(test_pass_strategy PRIVATE ijpd_pass_strategy)
+add_test(NAME test_pass_strategy COMMAND test_pass_strategy)
 ijpd_add_printer_hal_test(test_ricoh_mh5440_pipeline)
 ijpd_add_test(fuzz_bin_lz4)
 ijpd_add_airprint_test(test_ipp_codec)

@@ -110,7 +110,7 @@ int main() {
                std::string::npos);
 
     // ---- 3. commands 元数据与 schema 同源 ----
-    CHECK_EQ(count_of(out, "\"cmd\":\""), 9u);
+    CHECK_EQ(count_of(out, "\"cmd\":\""), 11u);
     CHECK_EQ(count_of(out, "\"key\":\""), 24u);  // raster + stepper + Wi-Fi metadata
     CHECK_TRUE(near_after(out, "\"cmd\":\"configure_wifi\"", "\"supported\":true", 256));
     CHECK_TRUE(out.find(R"("key":"password","label":"Wi-Fi 密码")") != std::string::npos);
