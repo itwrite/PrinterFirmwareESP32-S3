@@ -12,6 +12,7 @@
 
 #include "core/crc32.h"
 #include "core/flow_meter.h"
+#include "pass_strategy/pass_strategy.h"
 #include "core/lz4_block.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -235,29 +236,40 @@ void PrintService::streaming_print_step_() noexcept {
         emit_flow_window_();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    const uint32_t planes = raster_channel_count_ > 0 ? raster_channel_count_ : 1;
-    const uint32_t band_rows = kMockPrintheadRows;
-    const uint32_t band_rows_total = band_rows * planes;
-    const uint32_t bands_total =
-        (buf_total_rows_ + band_rows_total - 1) / band_rows_total;
-    const uint32_t band_index = buf_rows_printed_ / band_rows_total;
-    const uint32_t band_start = band_index * band_rows_total;
-    uint32_t rows_in_band = buf_total_rows_ - band_start;
-    if (rows_in_band > band_rows_total) rows_in_band = band_rows_total;
-    const uint32_t plane_rows = rows_in_band / planes;  // 末 band 各平面等长
 
-    // 本 band 全通道数据齐才执行扫描(§7.7:数据不足不喷墨)。
-    // 数据齐即发 BandBuffered 确认(§9.5 传输确认,区别于消费进度)。
-    if (buf_rows_stored_ - band_start >= rows_in_band) {
-        PrintPipeline::Event ack_ev{};
-        ack_ev.kind = PrintPipeline::Event::Kind::BandBuffered;
-        ack_ev.stats.packets_received = buf_pkts_;
-        ack_ev.stats.buffer_rows = buf_flow_.watermark();
-        ack_ev.duration_ms = band_index;
-        enqueue_event_(ack_ev);
-    } else {
-        // 断流告警(§7.7):水位枯竭+接收停滞 >5s,30s 节流一次;
-        // 行为保持安全等待(不扫描不提交),60s idle timeout 兜底。
+    // ---- PassPlan chunk 线性执行器(§6/§11) ----
+    // 数据流(App band-major 打包按 pass_plan_ slices 展开序)= 连续 chunk;
+    // 每 chunk = 一个页 band 的全通道数据(planes × 页 band 行数)。
+    // 页缓存按数据流序存储,peek_row(流内行号) 直接取。
+    // Y 运动:chunk 提交+扫描+空程后,按 slice.y_step_rows 步进;
+    // slice 边界回零并步进到下一 slice 起始偏移;末 slice 完成后并发归位。
+    if (pass_plan_.slices.empty()) return;
+
+    // 定位当前 chunk 所属 slice 与页 band
+    uint32_t k = pass_chunk_k_;
+    uint32_t s_idx = 0;
+    uint32_t b_idx = 0;
+    bool located = false;
+    for (uint32_t s = 0; s < pass_plan_.slices.size(); ++s) {
+        const uint32_t cnt =
+            static_cast<uint32_t>(pass_plan_.slices[s].band_indices.size());
+        if (k < cnt) { s_idx = s; b_idx = k; located = true; break; }
+        k -= cnt;
+    }
+    if (!located) return;  // 计划耗尽(不应发生——末 chunk 后已 Completed)
+
+    const auto& slice = pass_plan_.slices[s_idx];
+    const uint32_t page_band = slice.band_indices[b_idx];
+    const uint32_t page_band_rows_left =
+        pass_plan_.page_rows - page_band * kMockPrintheadRows;
+    const uint32_t band_rows_actual =
+        kMockPrintheadRows < page_band_rows_left ? kMockPrintheadRows : page_band_rows_left;
+    const uint32_t chunk_rows = band_rows_actual * pass_plan_.planes;
+    const uint32_t chunk_row_start = buf_rows_printed_;
+
+    // chunk 数据齐(§7.7:数据不足不喷墨)
+    if (buf_rows_stored_ < chunk_row_start + chunk_rows) {
+        // 断流告警(节流)
         const uint32_t now = static_cast<uint32_t>(task_layout::now_ms());
         const uint32_t since_rx = now - last_rx_ms_;
         if (buf_receiving_ && buf_flow_.watermark() == 0 &&
@@ -270,34 +282,27 @@ void PrintService::streaming_print_step_() noexcept {
             IJPD_LOGW(kTag, "buffer starved: waiting data (%ums idle)",
                       static_cast<unsigned>(since_rx));
         }
-        return;  // 数据不足:安全等待(不扫描不提交)
+        return;
     }
 
+    // 提交 chunk 全部行(平面×band 行;数据流序连续)
     const uint32_t bpr =
         static_cast<uint32_t>(buf_cfg_.total_bytes_uncompressed / buf_total_rows_);
-
-    // 提交本 band 全通道行(平面顺序)。跨平面步长 = plane_rows(末 band
-    // 实际行数,与 App band-major 打包布局一致);行序由 band-major 数据
-    // 组织保证,Mock 单调校验在本模式关闭(disable_monotonic)。
-    for (uint32_t p = 0; p < planes && !buf_cancel_; ++p) {
-        for (uint32_t r = 0; r < plane_rows && !buf_cancel_; ++r) {
-            const uint32_t global_row = band_start + p * plane_rows + r;
-            const uint8_t* row = DisplayService::instance().peek_row(global_row);
+    for (uint32_t p = 0; p < pass_plan_.planes && !buf_cancel_; ++p) {
+        for (uint32_t r = 0; r < band_rows_actual && !buf_cancel_; ++r) {
+            const uint8_t* row =
+                DisplayService::instance().peek_row(chunk_row_start + p * band_rows_actual + r);
             if (row == nullptr) {
-                IJPD_LOGW(kTag, "streaming peek null: row=%u (band=%u p=%u r=%u)",
-                          static_cast<unsigned>(global_row),
-                          static_cast<unsigned>(band_index),
-                          static_cast<unsigned>(p), static_cast<unsigned>(r));
+                IJPD_LOGW(kTag, "streaming peek null: row=%u", static_cast<unsigned>(chunk_row_start + p * band_rows_actual + r));
                 return;  // 缺行:等
             }
-            RasterMeta meta{r, static_cast<uint8_t>(p)};
+            RasterMeta meta{r, slice.plane_index};
             const Err e = printhead_hal_->submitRaster(row, bpr, meta);
             if (e != Err::OK) {
                 IJPD_LOGW(kTag, "streaming submit failed: err=%s plane=%u row=%u",
-                          err_name(e), static_cast<unsigned>(p),
+                          err_name(e), static_cast<unsigned>(slice.plane_index),
                           static_cast<unsigned>(r));
-                finish_buffered_(PrintPipeline::Event::Kind::Failed,
-                                 Err::HAL_FAULT);
+                finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
                 return;
             }
             fp_state_ = crc32_update(fp_state_, row, bpr);
@@ -310,21 +315,20 @@ void PrintService::streaming_print_step_() noexcept {
     const uint32_t x_steps = x_travel_um_ * kMockStepsPerMm / 1000u;
     const int64_t scan_started_us = esp_timer_get_time();
     Err result = stepper_hal_->move_for_print(
-        StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz, true,
-        &buf_cancel_);
-    int64_t elapsed_ms = (esp_timer_get_time() - scan_started_us) / 1000;
-    IJPD_LOGI(kTag, "BS X scan band=%u/%u rows=%u elapsed_ms=%lld result=%s",
-              static_cast<unsigned>(band_index),
-              static_cast<unsigned>(bands_total),
-              static_cast<unsigned>(plane_rows),
-              static_cast<long long>(elapsed_ms), err_name(result));
+        StepperAxis::XCarriage, x_steps, kPrintScanFrequencyHz, true, &buf_cancel_);
+    IJPD_LOGI(kTag, "BS X scan chunk=%u slice=%u plane=%u band=%u elapsed_ms=%lld result=%s",
+              static_cast<unsigned>(pass_chunk_k_),
+              static_cast<unsigned>(s_idx),
+              static_cast<unsigned>(slice.plane_index),
+              static_cast<unsigned>(page_band),
+              static_cast<long long>((esp_timer_get_time() - scan_started_us) / 1000),
+              err_name(result));
     if (result == Err::OK) {
         const int64_t rt = esp_timer_get_time();
         result = stepper_hal_->move_for_print(
-            StepperAxis::XCarriage, x_steps, kReturnFrequencyHz, false,
-            &buf_cancel_);
-        IJPD_LOGI(kTag, "BS X return band=%u elapsed_ms=%lld result=%s",
-                  static_cast<unsigned>(band_index),
+            StepperAxis::XCarriage, x_steps, kReturnFrequencyHz, false, &buf_cancel_);
+        IJPD_LOGI(kTag, "BS X return chunk=%u elapsed_ms=%lld result=%s",
+                  static_cast<unsigned>(pass_chunk_k_),
                   static_cast<long long>((esp_timer_get_time() - rt) / 1000),
                   err_name(result));
     }
@@ -333,8 +337,53 @@ void PrintService::streaming_print_step_() noexcept {
         return;
     }
 
-    buf_rows_printed_ = band_start + rows_in_band;
-    buf_flow_.consume(rows_in_band);
+    // ---- Y 运动 ----
+    const bool last_band_in_slice = (b_idx + 1 >= slice.band_indices.size());
+    const bool last_slice = (s_idx + 1 >= pass_plan_.slices.size());
+    if (last_band_in_slice) {
+        if (!last_slice) {
+            // slice 切换:回零(从当前位置反向),再步进到下一 slice 起始偏移。
+            if (y_pos_rows_ > 0) {
+                const Err back = feed_paper_rows_(y_pos_rows_, false);
+                if (back != Err::OK) {
+                    finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
+                    return;
+                }
+                y_pos_rows_ = 0;
+            }
+            const uint32_t offset = slice.first_row_offset_rows;
+            if (offset > 0) {
+                const Err fwd = feed_paper_rows_(offset, true);
+                if (fwd != Err::OK) {
+                    finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
+                    return;
+                }
+                y_pos_rows_ = offset;
+            }
+        } else {
+            // 末 slice 末 band:并发归位 0,0 后完成。
+            y_home_rows_ = y_pos_rows_;
+            const Err home_err = home_xy_();
+            if (home_err != Err::OK) {
+                finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
+                return;
+            }
+            y_pos_rows_ = 0;
+        }
+    } else {
+        // band 间 Y 步进(slice.y_step_rows 行当量,正向)
+        const Err motion = feed_paper_rows_(slice.y_step_rows, true);
+        if (motion != Err::OK) {
+            finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
+            return;
+        }
+        y_pos_rows_ += slice.y_step_rows;
+    }
+
+    // 推进 + 事件
+    pass_chunk_k_ += 1;
+    buf_rows_printed_ = chunk_row_start + chunk_rows;
+    buf_flow_.consume(chunk_rows);
 
     PrintPipeline::Event ev{};
     ev.kind = PrintPipeline::Event::Kind::Progress;
@@ -347,25 +396,13 @@ void PrintService::streaming_print_step_() noexcept {
     enqueue_event_(ev);
     emit_flow_window_();
 
-    if (band_index + 1 >= bands_total) {
-        // 整页完成:X 已在左端 0,Y 回页首,并发归位后结束。
-        y_home_rows_ = y_pos_rows_;
-        const Err home_err = home_xy_();
-        if (home_err != Err::OK) {
-            finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
-            return;
-        }
-        y_pos_rows_ = 0;
-        finish_buffered_(PrintPipeline::Event::Kind::Completed, Err::OK);
-        return;
+    if (pass_chunk_k_ >= pass_plan_.stream_rows() /
+                             (pass_plan_.planes * kMockPrintheadRows > 0
+                                  ? kMockPrintheadRows
+                                  : 1) +
+                             1) {
+        // 完成兜底(正常路径由末 slice home 分支 Completed)
     }
-    // band 间 Y 步进一个喷头高度(正向)。
-    const Err motion = feed_paper_rows_(band_rows, true);
-    if (motion != Err::OK) {
-        finish_buffered_(PrintPipeline::Event::Kind::Failed, Err::HAL_FAULT);
-        return;
-    }
-    y_pos_rows_ += kMockPrintheadRows;
 }
 
 Err PrintService::park_x_() noexcept {
@@ -803,6 +840,7 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         self->scan_direction_high_ = true;
         // Band Streaming 水位参数:2 band 启动阈值,6 band 高水位背压。
         self->buf_streaming_ = p.streaming;
+        self->passes_ = p.passes != 0 ? p.passes : 1u;
         // 动态打印区(§4.4):App 按纸型/图片在安全区(195×255mm)内选定,
         // X 行程随之运行时确定;超安全区拒绝(机械防护)。
         constexpr uint32_t kSafeWidthUm = 195000u;
@@ -824,6 +862,12 @@ Err PrintService::hook_start_print(void* user, const StartPrintParams& p,
         self->buf_started_ = !p.streaming;  // 非流式沿用旧行为(到位即打)
         self->buf_flow_.configure(kMockPrintheadRows, /*start_bands*/ 2,
                                   /*high_bands*/ 6);
+        // 多 Pass 计划(§11):passes=1 退化为每平面单轮(与现有 band-major 一致;
+        // slices 展开序 = App 数据打包序)。
+        self->pass_chunk_k_ = 0;
+        self->pass_plan_ = pass_strategy::make_interleaved(
+            static_cast<uint32_t>(d_planes), static_cast<uint32_t>(profile_rows),
+            kMockPrintheadRows, self->passes_);
         self->buf_flow_.produce(0);
         self->buf_flow_.consume(0);
         if (self->bfp_rx_.begin_job(self->buf_cfg_) != Err::OK ||

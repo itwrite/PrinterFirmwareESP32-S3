@@ -28,6 +28,9 @@ struct PassSlice {
     std::vector<uint32_t> band_indices;
     // pass 内相邻 band 的 Y 步进(行当量);pass 间由执行器回零。
     uint32_t y_step_rows = 0;
+    // slice 起始 Y 偏移(行当量):回零后先步进到此位置再扫首 band。
+    // = band_indices.front() * band_rows(错位轮转的自然结果)。
+    uint32_t first_row_offset_rows = 0;
 };
 
 // 完整打印计划

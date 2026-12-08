@@ -70,6 +70,8 @@ struct StartPrintParams {
     bool streaming = false;
     // 动态打印区宽(um,App 按纸型/图片在安全区内选定);0 = 默认安全区宽。
     uint32_t print_width_um = 0;
+    // 每颜色打印轮次(Multi-Pass §11):1 = 单遍(默认)。
+    uint32_t passes = 1;
     // 派生量（协议 §4.3）：
     //   nominal = ceil(total_bytes / total_packets)
     //   last    = total_bytes - nominal * (total_packets - 1)，恒在 [1, nominal]

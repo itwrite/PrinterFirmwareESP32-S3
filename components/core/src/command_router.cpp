@@ -695,6 +695,12 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
                 return internal_fail(env, resp, resp_cap, resp_len);
             }
             p.print_width_um = v > 0 ? static_cast<uint32_t>(v) : 0;
+
+            h = parser_.find(env.data, "passes");
+            if (h != JsonParser::kNone) {
+                if (parser_.as_i64(h, &v) != Err::OK) return internal_fail(env, resp, resp_cap, resp_len);
+                p.passes = v > 0 ? static_cast<uint32_t>(v) : 1u;
+            }
             h = parser_.find(env.data, "mode");
             if (h == JsonParser::kNone || parser_.str_equals(h, "raster", 6)) {
                 p.mode = StartPrintMode::Raster;

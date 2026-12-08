@@ -8,7 +8,7 @@ if(AIRPRINT_ENABLE)
              "src/print_service.cpp"
              "src/printer_app.cpp"
         INCLUDE_DIRS "include"
-        REQUIRES core platform_esp printer_hal airprint_core airprint_esp
+        REQUIRES core platform_esp printer_hal airprint_core airprint_esp pass_strategy
     )
 else()
     idf_component_register(

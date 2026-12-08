@@ -25,6 +25,7 @@
 #include "core/command_router.h"
 #include "core/crc32.h"
 #include "core/flow_meter.h"
+#include "pass_strategy/pass_strategy.h"
 #include "core/mqtt_chunk_protocol.h"
 #include "core/print_pipeline.h"
 #include "printer_hal/cutter_hal.h"
@@ -124,6 +125,10 @@ private:
     uint32_t y_home_rows_ = 0;
     // Y 当前逻辑位置(自归零起的累计进给行数):归位量以此为上限,<0 不允许。
     uint32_t y_pos_rows_ = 0;
+    // 多 Pass 执行计划与状态(§11;streaming 模式消费器)
+    pass_strategy::PassPlan pass_plan_{};
+    uint32_t pass_chunk_k_ = 0;      // 数据流内 chunk 计数(1 chunk = 1 band 全通道)
+    uint32_t passes_ = 1;            // 每颜色轮次(start_print "passes")
     void finish_buffered_(PrintPipeline::Event::Kind kind, Err code) noexcept;
     void close_data_socket_() noexcept;
     void close_raw_socket_() noexcept;

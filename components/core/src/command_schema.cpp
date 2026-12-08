@@ -106,6 +106,7 @@ constexpr ParamSpec kStartPrintParams[] = {
            false, false),
     p_int("print_width_um", "打印区宽度", "本次打印区宽(微米,App 按纸型在设备安全区内选定;0/缺省=默认宽)",
           false, 1, 195000, "um"),
+    p_int("passes", "打印轮次", "每颜色扫描轮次(Multi-Pass);1=单遍", false, 1, 8, "passes"),
 };
 
 constexpr ParamSpec kCancelPrintParams[] = {
