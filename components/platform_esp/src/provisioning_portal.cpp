@@ -470,6 +470,48 @@ void ProvisioningPortal::handle_client_(int fd) noexcept {
     char path[32] = {0};
     sscanf(buf, "%7s %31s", method, path);
 
+    // ---- 联网探测直通(iOS/Android connectivity check) ----
+    // 无外网 SoftAP 下,iOS 周期性探测 captive.apple.com;门户返回 302
+    // 会被判定"captive 网络"并降优先级周期踢断(打印传输中断的根源)。
+    // 对探测 Host/路径返回 Success/204,iOS 判定"外网正常"而保持连接。
+    {
+        const char* host_hdr = strstr(buf, "Host:");
+        const char* host = nullptr;
+        if (host_hdr != nullptr) {
+            host = host_hdr + 5;
+            while (*host == ' ') ++host;
+        }
+        const size_t host_len = host != nullptr
+            ? strcspn(host, "\r\n") : 0;
+        const bool is_apple_probe =
+            (host != nullptr &&
+             (strncmp(host, "captive.apple.com", host_len) == 0 ||
+              strncmp(host, "www.apple.com", host_len) == 0)) ||
+            strstr(path, "hotspot-detect.html") != nullptr;
+        const bool is_gen204 =
+            (host != nullptr &&
+             (strncmp(host, "connectivitycheck.gstatic.com", host_len) == 0 ||
+              strncmp(host, "connectivitycheck.android.com", host_len) == 0 ||
+              strncmp(host, "www.gstatic.com", host_len) == 0 ||
+              strncmp(host, "connect.rom.miui.com", host_len) == 0)) ||
+            strstr(path, "generate_204") != nullptr ||
+            (strstr(path, "connect") != nullptr && strstr(path, "204") != nullptr);
+        if (is_apple_probe) {
+            static const char kOK[] =
+                "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n"
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\nSuccess";
+            lwip_send(fd, kOK, sizeof(kOK) - 1, 0);
+            return;
+        }
+        if (is_gen204) {
+            static const char kNoContent[] =
+                "HTTP/1.1 204 No Content\r\n"
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+            lwip_send(fd, kNoContent, sizeof(kNoContent) - 1, 0);
+            return;
+        }
+    }
+
     if (strcmp(method, "GET") == 0 && strcmp(path, "/") == 0) {
         send_html_(fd);
     } else if (strcmp(method, "GET") == 0 && strcmp(path, "/scan") == 0) {

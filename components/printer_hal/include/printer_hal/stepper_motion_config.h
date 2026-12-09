@@ -64,10 +64,10 @@
 // printhead rides both X and Y carriages, so Y is a belt-driven slide with
 // the same class of capability as X (not a friction feed roller).
 #ifndef IJPD_Y_FEED_SPEED_MM_S
-#define IJPD_Y_FEED_SPEED_MM_S 200u
+#define IJPD_Y_FEED_SPEED_MM_S 100u
 #endif
 #ifndef IJPD_Y_RETURN_SPEED_MM_S
-#define IJPD_Y_RETURN_SPEED_MM_S 200u
+#define IJPD_Y_RETURN_SPEED_MM_S 120u
 #endif
 #ifndef IJPD_Y_ACCEL_MM_S2
 #define IJPD_Y_ACCEL_MM_S2 1000u
@@ -77,6 +77,25 @@
 // final home cancel out. Tune by re-running the single-plane calibration.
 #ifndef IJPD_Y_TRAVEL_COMPENSATION_PPM
 #define IJPD_Y_TRAVEL_COMPENSATION_PPM (-3600)
+#endif
+// Homing offset note (hardware fix pending): every color's return-to-top
+// lands on the SAME offset (-2.4mm measured, highly repeatable) — so
+// CMYK registration is exact and printing is unaffected; the absolute
+// origin offset is absorbed by operator homing. Software compensation
+// attempts (-2400/+2400) both introduced cumulative drift (worse) and
+// were reverted. Root fix = Y origin limit switch (hardware).
+#ifndef IJPD_Y_HOME_LOSTSTEP_COMP_UM
+#define IJPD_Y_HOME_LOSTSTEP_COMP_UM 0
+#endif
+// ---- 传动比标定补偿(方向修正版,2026-12-09) ----
+// 物理模型(实测反推):X 每 band 空程过冲 ~0.69mm(累计越过 0 负侧);
+// Y 回零欠走 ~0.8mm(回不到位停在 + 侧)。补偿=反向修正:
+// X 空程指令缩短 700um/band;Y 回零指令加长 800um。
+#ifndef IJPD_X_RETURN_COMP_UM
+#define IJPD_X_RETURN_COMP_UM (-10)
+#endif
+#ifndef IJPD_Y_HOME_COMP_UM
+#define IJPD_Y_HOME_COMP_UM 450
 #endif
 #define IJPD_Y_FEED_SPEED_STEPS_S \
     (IJPD_Y_FEED_SPEED_MM_S * IJPD_STEPPER_STEPS_PER_MM)

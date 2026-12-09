@@ -77,7 +77,9 @@ Err MockRicohMh5440Hal::begin(const PrintheadConfig& cfg) {
     }
     const uint32_t derived_row_bytes = config_.row_bytes == 0
                                            ? logical_row_bytes : config_.row_bytes;
-    if (effective.row_bytes != 0 && effective.row_bytes != derived_row_bytes) {
+    // 子集行宽合法:窄纸型的光栅行只驱动喷头的部分喷嘴(其余不出墨),
+    // 只要求不超过喷头满宽。严格相等会拒绝动态纸型(§4.4)。
+    if (effective.row_bytes != 0 && effective.row_bytes > derived_row_bytes) {
         return Err::INVALID_ARGUMENT;
     }
 

@@ -125,6 +125,7 @@ private:
     uint32_t y_home_rows_ = 0;
     // Y 当前逻辑位置(自归零起的累计进给行数):归位量以此为上限,<0 不允许。
     uint32_t y_pos_rows_ = 0;
+    uint32_t y_pos_um_ = 0;    // Y 当前绝对位置(软限位追踪,0=打印起点)
     // 多 Pass 执行计划与状态(§11;streaming 模式消费器)
     pass_strategy::PassPlan pass_plan_{};
     uint32_t pass_chunk_k_ = 0;      // 数据流内 chunk 计数(1 chunk = 1 band 全通道)
@@ -208,6 +209,7 @@ private:
     volatile bool buf_paused_ = false;   // pause_print:暂停消费与运动(缓存续收)
     uint32_t last_flow_window_rows_ = 0xFFFFFFFF;  // flow_window 变化检测
     uint32_t starved_log_ms_ = 0;                  // 断流告警节流
+    uint32_t rx_eagain_ms_ = 0;                    // rx EAGAIN 累计(停滞观测)
     uint64_t decompress_us_ = 0;                   // Band Streaming LZ4 解压累计耗时
     uint32_t decompress_calls_ = 0;                // 解压调用次数
     // 动态打印区宽(um,App 按纸型在安全区内选定,start_print 运行时设置)。

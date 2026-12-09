@@ -2,6 +2,7 @@
 #include "core/command_router.h"
 
 #include <cstring>
+#include <cstdio>
 
 
 #include "core/command_schema.h"
@@ -531,7 +532,12 @@ Err CommandRouter::finalize_start_print(StartPrintParams* p,
 
 Err CommandRouter::internal_fail(const Envelope& env, char* resp, size_t resp_cap,
                                  size_t* resp_len) noexcept {
-    set_msg_raw("internal: parameter extraction failed");
+    // 诊断:失败命令名并入 App 可见 message(internal: ... cmd=xxx)
+    std::snprintf(err_msg_, sizeof(err_msg_),
+                  "internal: parameter extraction failed (cmd=%.*s)",
+                  static_cast<int>(env.cmd_len), env.cmd);
+    std::printf("ROUTER internal_fail: cmd=%.*s\n", static_cast<int>(env.cmd_len),
+                env.cmd);  // 诊断:定位 INTERNAL_ERROR 来源(App 可见 message)
     return emit_error(resp, resp_cap, resp_len, env.msg_id, env.msg_id_len, env.cmd,
                       env.cmd_len, Err::INTERNAL_ERROR, err_msg_);
 }
