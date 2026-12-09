@@ -57,6 +57,7 @@ std::string build(const DeviceInfo& di) {
     JsonWriter w(buf, sizeof(buf));
     CHECK_TRUE(write_device_info_result(w, di) == Err::OK);
     CHECK_TRUE(w.ok());
+    std::printf("device_info json len=%zu (cap=%zu)\n", w.length(), sizeof(buf));
     return std::string(w.data(), w.length());
 }
 
