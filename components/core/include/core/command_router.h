@@ -85,7 +85,7 @@ struct CancelPrintParams {
 };
 
 struct FeedPaperParams {
-    uint32_t distance_um;
+    int32_t distance_um = 0;  // 有符号:负值=反向走纸(校准测试)
 };
 
 struct ConfigureWifiParams {

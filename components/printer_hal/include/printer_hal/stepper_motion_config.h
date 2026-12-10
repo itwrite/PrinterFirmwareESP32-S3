@@ -66,8 +66,26 @@
 #ifndef IJPD_Y_FEED_SPEED_MM_S
 #define IJPD_Y_FEED_SPEED_MM_S 100u
 #endif
+// 短行程速度分级:小纸型(2寸/4寸)的回零/打印行程基本全程处于加减速
+// 段,高速启停的动态误差(丢步/皮带弹性)占比急剧放大——实测 2寸 Y 欠走
+// 1mm(4寸仅 0.15)。短行程降速(回零 80 / 打印 150)提高精度。
+#ifndef IJPD_Y_SHORT_TRAVEL_MM
+#define IJPD_Y_SHORT_TRAVEL_MM 60u
+#endif
+#ifndef IJPD_Y_RETURN_SLOW_SPEED_MM_S
+#define IJPD_Y_RETURN_SLOW_SPEED_MM_S 80u
+#endif
+#ifndef IJPD_X_SHORT_TRAVEL_MM
+#define IJPD_X_SHORT_TRAVEL_MM 60u
+#endif
+#ifndef IJPD_X_PRINT_SLOW_SPEED_MM_S
+#define IJPD_X_PRINT_SLOW_SPEED_MM_S 150u
+#endif
+#ifndef IJD_X_RETURN_SLOW_SPEED_MM_S
+#define IJPD_X_RETURN_SLOW_SPEED_MM_S 150u
+#endif
 #ifndef IJPD_Y_RETURN_SPEED_MM_S
-#define IJPD_Y_RETURN_SPEED_MM_S 120u
+#define IJPD_Y_RETURN_SPEED_MM_S 100u
 #endif
 #ifndef IJPD_Y_ACCEL_MM_S2
 #define IJPD_Y_ACCEL_MM_S2 1000u
@@ -94,8 +112,14 @@
 #ifndef IJPD_X_RETURN_COMP_UM
 #define IJPD_X_RETURN_COMP_UM (-10)
 #endif
-#ifndef IJPD_Y_HOME_COMP_UM
-#define IJPD_Y_HOME_COMP_UM 950
+// Y 回零补偿归零:45mm 往返校准实测精确(同速 100mm/s 对称往返),
+// 拟合补偿模型来自矛盾数据,实际加剧 2寸偏差(-2mm)。回零与进给
+// 同速对称互逆,由运动学保证归位,无需软件补偿。
+#ifndef IJPD_Y_HOME_COMP_BASE_UM
+#define IJPD_Y_HOME_COMP_BASE_UM 0
+#endif
+#ifndef IJPD_Y_HOME_COMP_SLOPE_UM_PER_MM
+#define IJPD_Y_HOME_COMP_SLOPE_UM_PER_MM 0
 #endif
 #define IJPD_Y_FEED_SPEED_STEPS_S \
     (IJPD_Y_FEED_SPEED_MM_S * IJPD_STEPPER_STEPS_PER_MM)

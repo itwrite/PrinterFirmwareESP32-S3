@@ -115,8 +115,8 @@ constexpr ParamSpec kCancelPrintParams[] = {
 };
 
 constexpr ParamSpec kFeedPaperParams[] = {
-    p_int("distance_um", "走纸距离", "走纸距离，单位微米",
-          true, 1, 254000, "um"),
+    p_int("distance_um", "走纸距离", "走纸距离(负值=反向,校准用),单位微米",
+          true, -254000, 254000, "um"),
 };
 
 constexpr const char* const kStepperAxisOpts[] = {"x", "y"};

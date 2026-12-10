@@ -446,9 +446,13 @@ Err PrintService::feed_paper_rows_(uint32_t rows, bool direction_high) noexcept 
         um = static_cast<uint32_t>(
             static_cast<int64_t>(um) + IJPD_Y_HOME_LOSTSTEP_COMP_UM);
     }
-    // Y 回零传动比补偿:实测单次回零过冲 +0.8mm——指令缩短抵消。
+    // Y 回零传动比补偿(行程相关,两点实测拟合):C(D)=BASE+SLOPE*D。
+    // 固定项吸收启停丢步,斜率项吸收皮带弹性。
     if (!direction_high) {
-        const int64_t comp_um = static_cast<int64_t>(um) + IJPD_Y_HOME_COMP_UM;
+        const int64_t comp_um = static_cast<int64_t>(um) +
+            (IJPD_Y_HOME_COMP_BASE_UM +
+             IJPD_Y_HOME_COMP_SLOPE_UM_PER_MM *
+                 static_cast<int64_t>(um) / 1000);
         um = comp_um > 0 ? static_cast<uint32_t>(comp_um) : 0;
     }
     FeedRequest req{};
@@ -1279,11 +1283,17 @@ Err PrintService::hook_feed_paper(void* user, const FeedPaperParams& p,
     if (self->pipeline_.active() || self->buffered_ || self->raw_active_) {
         return Err::JOB_ALREADY_RUNNING;
     }
+    // 负向走纸(校准测试):I64 有符号距离,正向走纸语义不变。
+    const bool backward = p.distance_um < 0;
+    const uint32_t dist = backward
+        ? static_cast<uint32_t>(-static_cast<int64_t>(p.distance_um))
+        : p.distance_um;
     uint32_t moved = 0;
     const Err e = self->stepper_hal_->feed(
-        FeedRequest{p.distance_um, IJPD_Y_FEED_SPEED_MM_S * 1000u}, &moved);
+        FeedRequest{dist, IJPD_Y_FEED_SPEED_MM_S * 1000u, !backward}, &moved);
     if (e != Err::OK) return e;
-    if (!w.begin_object() || !w.kv_i64("moved_um", moved)) return Err::INTERNAL_ERROR;
+    if (!w.begin_object() || !w.kv_i64("moved_um", backward ? -moved : moved))
+        return Err::INTERNAL_ERROR;
     return w.end_object() ? Err::OK : Err::INTERNAL_ERROR;
 }
 

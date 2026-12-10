@@ -892,7 +892,7 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
         int64_t v = 0;
         const Handle h = parser_.find(env.data, "distance_um");
         if (parser_.as_i64(h, &v) != Err::OK) return internal_fail(env, resp, resp_cap, resp_len);
-        p.distance_um = static_cast<uint32_t>(v);
+        p.distance_um = static_cast<int32_t>(v);
 
         if (!caps_.feed_supported) {
             set_msg_raw("paper feed is not available on this device");
