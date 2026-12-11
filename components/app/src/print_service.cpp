@@ -347,6 +347,18 @@ void PrintService::streaming_print_step_() noexcept {
     buf_rows_printed_ = chunk_row_start + chunk_rows;
     buf_flow_.consume(chunk_rows);
 
+    // 预览推进(与 Channel Mode 同模式):band 完成时按行喂显示。
+    // planar 光栅的预览由打印侧驱动(接收侧只对 interleaved 即时预览)。
+    for (uint32_t p = 0; p < planes; ++p) {
+        for (uint32_t r = 0; r < band_rows_actual; ++r) {
+            const uint32_t row_index = chunk_row_start + p * band_rows_actual + r;
+            const uint8_t* row = DisplayService::instance().peek_row(row_index);
+            if (row != nullptr) {
+                DisplayService::instance().feed_row(row_index, row, bpr);
+            }
+        }
+    }
+
     PrintPipeline::Event ev{};
     ev.kind = PrintPipeline::Event::Kind::Progress;
     ev.state = JobState::Draining;
@@ -1405,9 +1417,21 @@ void PrintService::buffered_print_step_() noexcept {
             }
         }
         if (buf_streaming_) {
+            // Band-major 预览契约:feed_row 的 planar 解码按 band 行序
+            // (band 内全平面连续),否则通道全部错位。
+            DisplayService::instance().set_raster_contract(
+                raster_channel_order_, raster_channel_count_,
+                raster_bits_per_channel_, false, 0, false, true);
+            DisplayService::instance().set_band_rows(kMockPrintheadRows);
             streaming_print_step_();
             return;
         }
+        // 顺序通道(plane-major)恢复默认预览契约
+        DisplayService::instance().set_raster_contract(
+            raster_channel_order_, raster_channel_count_,
+            raster_bits_per_channel_, raster_interleaved_,
+            raster_interleaved_ ? raster_bits_per_channel_ *
+                raster_channel_count_ : 0, false, false);
         if (buf_rows_printed_ >= buf_rows_stored_) {
             // 行未到位:接收中(等更多行)或全部打完(终态)
             if (!buf_receiving_ && buf_rows_printed_ >= buf_total_rows_) {

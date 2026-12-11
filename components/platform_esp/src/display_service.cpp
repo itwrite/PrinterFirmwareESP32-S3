@@ -91,6 +91,8 @@ struct DisplayService::Impl {
     uint32_t view_w = 0, view_h = 0, view_x = 0, view_y = 0;
     uint32_t preview_sample_x0[kLcdW] = {};
     uint32_t preview_sample_x1[kLcdW] = {};
+    bool band_major = false;   // Band Streaming 行序(band 内全平面)
+    uint32_t band_rows = 0;    // band 高(行)
 };
 
 esp_err_t draw_frame_banded(esp_lcd_panel_handle_t panel, const uint16_t* fb) {
@@ -355,8 +357,22 @@ void DisplayService::feed_row(uint32_t idx, const uint8_t* data, size_t len) noe
     }
 
     const uint32_t plane_height = impl_->h_px;
-    const uint32_t source_y = impl_->interleaved ? idx : idx % plane_height;
-    const uint32_t first_plane = impl_->interleaved ? 0 : idx / plane_height;
+    uint32_t source_y;
+    uint32_t first_plane;
+    if (impl_->interleaved) {
+        source_y = idx;
+        first_plane = 0;
+    } else if (impl_->band_major && impl_->band_rows > 0) {
+        // Band-major 行序(Band Streaming):[band: plane0..N 各 band_rows 行]。
+        const uint32_t band_chunk = impl_->band_rows * impl_->planes;
+        const uint32_t band_index = idx / band_chunk;
+        const uint32_t in_band = idx % band_chunk;
+        first_plane = in_band / impl_->band_rows;
+        source_y = band_index * impl_->band_rows + in_band % impl_->band_rows;
+    } else {
+        source_y = idx % plane_height;
+        first_plane = idx / plane_height;
+    }
     const uint32_t display_y = impl_->view_y + static_cast<uint32_t>(
         uint64_t(source_y) * impl_->view_h / plane_height);
     if (display_y >= kLcdH) return;
@@ -400,7 +416,8 @@ void DisplayService::set_raster_contract(const RasterChannel* channel_order,
                                          uint32_t bits_per_channel,
                                          bool interleaved,
                                          uint32_t packed_pixel_bits,
-                                         bool sequential_channels) noexcept {
+                                         bool sequential_channels,
+                                         bool band_major) noexcept {
     if (!impl_) return;
     impl_->channel_order_count = channel_count > 8 ? 8 : channel_count;
     for (uint32_t i = 0; i < impl_->channel_order_count; ++i) {
@@ -410,10 +427,15 @@ void DisplayService::set_raster_contract(const RasterChannel* channel_order,
     impl_->bits = bits_per_channel;
     impl_->planes = channel_count;
     impl_->interleaved = interleaved;
+    impl_->band_major = band_major;
     impl_->packed_pixel_bits = packed_pixel_bits;
     impl_->sequential_channels = sequential_channels;
     impl_->total_rows = impl_->interleaved ? impl_->h_px : impl_->h_px * impl_->planes;
     impl_->page_cache_enabled = !impl_->interleaved && impl_->bpr <= kPageCapBpr;
+}
+
+void DisplayService::set_band_rows(uint32_t rows) noexcept {
+    if (impl_) impl_->band_rows = rows;
 }
 
 void DisplayService::store_row(uint32_t idx, const uint8_t* data, size_t len) noexcept {

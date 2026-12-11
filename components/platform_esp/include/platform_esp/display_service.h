@@ -43,7 +43,11 @@ public:
                              uint32_t bits_per_channel,
                              bool interleaved,
                              uint32_t packed_pixel_bits,
-                             bool sequential_channels) noexcept;
+                             bool sequential_channels,
+                             bool band_major = false) noexcept;
+
+    // Band Streaming:band 高(行),配合 band_major 契约解码预览。
+    void set_band_rows(uint32_t rows) noexcept;
 
     // Store a row without advancing the visible preview. Used when transport
     // reception is decoupled from the printhead consumer.
