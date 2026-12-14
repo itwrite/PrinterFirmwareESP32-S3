@@ -98,8 +98,13 @@ Err PrinterApp::hook_stepper_hw_test(void* user, const StepperTestParams& p,
     if (self == nullptr || PrintService::instance().has_active_job()) {
         return Err::JOB_ALREADY_RUNNING;
     }
-    const Err result = self->tmc2209_stepper_.diagnostic_pulses(
-        p.axis, p.pulses, 500u, p.direction_high);
+    const Err result =
+        p.frequency_hz > 1000u
+            // 打印速度区间:走带斜坡的打印运动路径(定频直接起振会失步)
+            ? self->tmc2209_stepper_.move_for_print(
+                p.axis, p.pulses, p.frequency_hz, p.direction_high, nullptr)
+            : self->tmc2209_stepper_.diagnostic_pulses(
+                p.axis, p.pulses, p.frequency_hz, p.direction_high);
     if (result != Err::OK) return result;
     const uint64_t distance_um =
         (static_cast<uint64_t>(p.pulses) * 1000u +
@@ -108,7 +113,8 @@ Err PrinterApp::hook_stepper_hw_test(void* user, const StepperTestParams& p,
     return w.begin_object() &&
                    w.kv_cstr("axis", p.axis == StepperAxis::XCarriage ? "x" : "y") &&
                    w.kv_i64("pulses", p.pulses) &&
-                   w.kv_i64("frequency_hz", 500) &&
+                   w.kv_i64("frequency_hz",
+                            static_cast<int64_t>(p.frequency_hz)) &&
                    w.kv_bool("direction_high", p.direction_high) &&
                    w.kv_i64("distance_um", static_cast<int64_t>(distance_um)) &&
                    w.end_object()

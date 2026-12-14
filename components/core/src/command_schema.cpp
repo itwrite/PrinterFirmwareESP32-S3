@@ -125,6 +125,8 @@ constexpr ParamSpec kStepperHardwareTestParams[] = {
            kStepperAxisOpts, 2, nullptr),
     p_int("pulses", "测试脉冲数", "受限的低速测试脉冲数", true,
           1, kMaxStepperTestPulses, "steps"),
+    p_int("frequency_hz", "脉冲频率", "500-1000=低速诊断(定频);1100-8000=打印速度(斜坡)", false,
+          500, 8000, "Hz"),
     p_bool("direction_high", "方向电平", "DIR 输出电平（X轴高电平向右）", true, false),
 };
 

@@ -606,6 +606,7 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
         const char* axis = nullptr;
         size_t axis_length = 0;
         int64_t value = 0;
+        JsonParser::Handle h = JsonParser::kNone;
         if (parser_.as_string(parser_.find(env.data, "axis"), &axis,
                               &axis_length) != Err::OK ||
             parser_.as_i64(parser_.find(env.data, "pulses"), &value) != Err::OK ||
@@ -613,6 +614,15 @@ Err CommandRouter::dispatch(const CommandSpec& spec, const Envelope& env,
             return internal_fail(env, resp, resp_cap, resp_len);
         }
         p.pulses = static_cast<uint32_t>(value);
+        // 可选 frequency_hz:缺省 500(低速诊断)。>1000 走打印斜坡路径。
+        p.frequency_hz = 500u;
+        h = parser_.find(env.data, "frequency_hz");
+        if (h != JsonParser::kNone) {
+            if (parser_.as_i64(h, &value) != Err::OK || value < 500 || value > 8000) {
+                return internal_fail(env, resp, resp_cap, resp_len);
+            }
+            p.frequency_hz = static_cast<uint32_t>(value);
+        }
         if (parser_.as_bool(parser_.find(env.data, "direction_high"),
                             &p.direction_high) != Err::OK) {
             return internal_fail(env, resp, resp_cap, resp_len);
