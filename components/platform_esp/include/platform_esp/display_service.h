@@ -38,6 +38,11 @@ public:
 
     // 打印行到达(单写者:print 任务)。非活动任务时为空操作。
     void feed_row(uint32_t row_index, const uint8_t* data, size_t len) noexcept;
+    // 显式平面坐标预览 feed:跳过行序解码(band-major 变长末 band 的
+    // 平面边界无法用固定 band_rows 除法还原),由调用方直接给出平面号
+    // 与页内源行。不写页缓存(行已由 store_row 落盘)。
+    void feed_row_planar(uint32_t plane, uint32_t source_y,
+                         const uint8_t* data, size_t len) noexcept;
     void set_raster_contract(const RasterChannel* channel_order,
                              uint32_t channel_count,
                              uint32_t bits_per_channel,

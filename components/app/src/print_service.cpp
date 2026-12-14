@@ -348,13 +348,16 @@ void PrintService::streaming_print_step_() noexcept {
     buf_flow_.consume(chunk_rows);
 
     // 预览推进(与 Channel Mode 同模式):band 完成时按行喂显示。
+    // 显式平面坐标:变长末 band(尾行数 < band_rows)的流序号无法被
+    // 显示侧固定 band_rows 除法正确还原平面/行号,直接给定 plane/源行。
     // planar 光栅的预览由打印侧驱动(接收侧只对 interleaved 即时预览)。
     for (uint32_t p = 0; p < planes; ++p) {
         for (uint32_t r = 0; r < band_rows_actual; ++r) {
             const uint32_t row_index = chunk_row_start + p * band_rows_actual + r;
             const uint8_t* row = DisplayService::instance().peek_row(row_index);
             if (row != nullptr) {
-                DisplayService::instance().feed_row(row_index, row, bpr);
+                DisplayService::instance().feed_row_planar(
+                    p, band_index * band_rows + r, row, bpr);
             }
         }
     }

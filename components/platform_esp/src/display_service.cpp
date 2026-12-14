@@ -411,6 +411,39 @@ void DisplayService::feed_row(uint32_t idx, const uint8_t* data, size_t len) noe
     impl_->preview_revision[display_y] = revision + 1;
 }
 
+void DisplayService::feed_row_planar(uint32_t plane, uint32_t source_y,
+                                     const uint8_t* data, size_t len) noexcept {
+    if (!started_ || !impl_ || !impl_->job_active || !impl_->preview_acc) return;
+    if (impl_->interleaved || plane >= impl_->planes || plane >= kPreviewPlanes) return;
+    if (source_y >= impl_->h_px || data == nullptr) return;
+    const uint32_t display_y = impl_->view_y + static_cast<uint32_t>(
+        uint64_t(source_y) * impl_->view_h / impl_->h_px);
+    if (display_y >= kLcdH) return;
+    const uint32_t count_index = plane * kLcdH + display_y;
+    uint16_t* sums = impl_->preview_acc +
+        (size_t(plane) * kLcdH + display_y) * kLcdW;
+    for (uint32_t display_x = 0; display_x < impl_->view_w; ++display_x) {
+        const uint32_t x0 = impl_->preview_sample_x0[display_x];
+        const uint32_t x1 = impl_->preview_sample_x1[display_x];
+        uint32_t sum = 0;
+        for (uint32_t x = x0; x < x1; ++x) {
+            const uint32_t channel_bits = impl_->bits;
+            const uint32_t bit_offset = x * impl_->bits;
+            const uint32_t packed_offset = bit_offset / 8;
+            if (packed_offset >= len) continue;
+            const uint32_t shift = 8 - channel_bits - (bit_offset & 7);
+            const uint32_t mask = (1u << channel_bits) - 1u;
+            const uint32_t level = (data[packed_offset] >> shift) & mask;
+            sum += level * kBitCoverage / mask;
+        }
+        sums[impl_->view_x + display_x] = static_cast<uint16_t>(
+            sums[impl_->view_x + display_x] + sum / (x1 - x0));
+    }
+    impl_->preview_counts[count_index]++;
+    const uint32_t revision = impl_->preview_revision[display_y];
+    impl_->preview_revision[display_y] = revision + 1;
+}
+
 void DisplayService::set_raster_contract(const RasterChannel* channel_order,
                                          uint32_t channel_count,
                                          uint32_t bits_per_channel,
